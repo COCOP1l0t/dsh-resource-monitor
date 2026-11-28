@@ -29,18 +29,20 @@ export function createSnapshotRoute(collector, settings) {
       if (request.method !== 'GET') return reply({ error: 'Read-only endpoint' }, 405);
       if (request.signal.aborted) return reply({ error: 'Request cancelled' }, 499);
       const url = new URL(request.url);
-      const allowed = new Set(['detail', 'sort']);
+      const allowed = new Set(['detail', 'sort', 'pid']);
       if ([...url.searchParams.keys()].some(key => !allowed.has(key)) ||
           [...allowed].some(key => url.searchParams.getAll(key).length > 1)) {
         return reply({ error: 'Unknown or repeated query parameter' }, 400);
       }
       const detail = url.searchParams.get('detail') ?? '0';
       const sort = url.searchParams.get('sort') ?? 'cpu';
-      if (!['0', '1'].includes(detail) || !['cpu', 'memory'].includes(sort)) {
-        return reply({ error: 'Invalid detail or sort parameter' }, 400);
+      const pidText = url.searchParams.get('pid');
+      if (!['0', '1'].includes(detail) || !['cpu', 'memory'].includes(sort)
+        || (pidText !== null && (detail !== '1' || !/^[1-9]\d{0,9}$/.test(pidText)))) {
+        return reply({ error: 'Invalid detail, sort or pid parameter' }, 400);
       }
       try {
-        const snapshot = await collector.snapshot({ detail: detail === '1', sort });
+        const snapshot = await collector.snapshot({ detail: detail === '1', sort, ...(pidText !== null ? { pid: Number(pidText) } : {}) });
         if (disposed) return reply({ error: 'Monitor is stopped' }, 503);
         if (request.signal.aborted) return reply({ error: 'Request cancelled' }, 499);
         return reply({ ...snapshot, settings });

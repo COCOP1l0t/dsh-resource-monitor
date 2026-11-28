@@ -26,7 +26,7 @@ test('snapshot route only accepts fixed read-only query options', async () => {
   assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
   assert.deepEqual(calls, [{ detail: true, sort: 'memory' }]);
   assert.equal((await response.json()).settings.capacityIntervalMs, 60000);
-  for (const query of ['?path=/etc/passwd', '?detail=true', '?sort=pid', '?sort=cpu&sort=memory']) {
+  for (const query of ['?path=/etc/passwd', '?detail=true', '?sort=pid', '?sort=cpu&sort=memory', '?pid=1', '?detail=1&pid=0', '?detail=1&pid=-3', '?detail=1&pid=1e3', '?detail=1&pid=12345678901', '?detail=1&pid=1&pid=2']) {
     assert.equal((await route.fetch(request(query))).status, 400);
   }
   assert.equal((await route.fetch(request('', { method: 'POST', body: '{}' }))).status, 405);
@@ -66,4 +66,11 @@ test('Host uses owner-authenticated Connection route and disposes collector', as
   assert.ok(data.host.cpuCount > 0);
   for (const dispose of disposers.reverse()) await dispose();
   assert.equal((await routes[0].fetch(request())).status, 503);
+});
+
+test('pid is forwarded only for detail requests', async () => {
+  const calls = [];
+  const route = createSnapshotRoute({ snapshot: async options => { calls.push(options); return { schemaVersion: 1 }; } }, {});
+  assert.equal((await route.fetch(request('?detail=1&sort=cpu&pid=4242'))).status, 200);
+  assert.deepEqual(calls, [{ detail: true, sort: 'cpu', pid: 4242 }]);
 });

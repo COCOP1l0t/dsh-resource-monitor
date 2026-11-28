@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -74,4 +74,14 @@ test('colour encodes data only: tone fills, never coloured value text', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
+});
+
+test('command line renders like a shell and CPU time like ps', () => {
+  assert.equal(formatCommand(['python3', 'train.py', '--token=abc', '--name', 'my run', "it's"]), "python3 train.py --token=abc --name 'my run' 'it'\\''s'");
+  assert.equal(formatCommand([]), '');
+  assert.equal(formatCommand(undefined), '');
+  assert.equal(cpuClock(0), '0:00:00');
+  assert.equal(cpuClock(3723.9), '1:02:03');
+  assert.equal(cpuClock(90061), '1-1:01:01');
+  assert.equal(cpuClock(null), null);
 });

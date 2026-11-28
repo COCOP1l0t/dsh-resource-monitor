@@ -630,3 +630,48 @@ test('cold process view scans twice so the first detail response already has pro
   await collector.snapshot({ detail: true });
   assert.equal(timers.includes(500), false, 'warm view does not wait again');
 });
+
+test('single-process detail returns verbatim argv, parent and runtime facts, and detects PID reuse', async t => {
+  const f = fixture();
+  const runtime = fakeRuntime();
+  f.files.set('/proc/self/mountinfo', '');
+  f.files.set('/proc/stat', 'cpu 100 0 100 700 100 0 0 0 50 0\ncpu0 100 0 100 700 100 0 0 0 50 0\nbtime 1700000000\n');
+  f.files.set('/proc/7/status', `${statusText(1000, 64)}VmSwap:\t 8 kB\n`);
+  f.files.set('/proc/7/cmdline', Buffer.from('python3\0train.py\0--token=abc\0'));
+  f.files.set('/proc/1/stat', procLine(1, { name: 'bash' }));
+  f.fs.readlink = async (path) => {
+    if (path === '/proc/7/cwd') return '/work/project';
+    throw Object.assign(new Error('denied'), { code: 'EACCES' });
+  };
+  // Parent PID lives in stat field 4; procLine writes 0 there, so point it at PID 1.
+  f.files.set('/proc/7/stat', procLine(7, { name: 'python3', ticks: 250, starttime: 500 }).replace(/\) S 0 /, ') S 1 '));
+  const collector = createCollector({ ...f, fork: runtime.fork });
+  t.after(() => collector.dispose());
+  const detail = (await collector.snapshot({ detail: true, pid: 7 })).processDetail;
+  assert.equal(detail.name, 'python3');
+  assert.deepEqual(detail.command, ['python3', 'train.py', '--token=abc']);
+  assert.equal(detail.cwd, '/work/project');
+  assert.equal(detail.ppid, 1);
+  assert.equal(detail.parentName, 'bash');
+  assert.equal(detail.user, 'reader');
+  assert.equal(detail.cpuTimeSeconds, 2.5);
+  assert.equal(detail.startedAt, (1_700_000_000 + 5) * 1000);
+  assert.equal(detail.swapBytes, 8192);
+  // A process owned by someone else keeps its other fields but reports the directory as denied.
+  f.files.set('/proc/8/stat', procLine(8, { name: 'sshd' }));
+  f.files.set('/proc/8/status', statusText(0, 4));
+  f.files.set('/proc/8/cmdline', Buffer.from(''));
+  const other = (await collector.snapshot({ detail: true, pid: 8 })).processDetail;
+  assert.equal(other.cwd, null);
+  assert.equal(other.cwdError, 'denied');
+  assert.deepEqual(other.command, []);
+  // starttime changing between the two stat reads means the PID was reused mid-read.
+  let reads = 0;
+  f.files.set('/proc/9/stat', () => procLine(9, { starttime: reads++ === 0 ? 10 : 20 }));
+  f.files.set('/proc/9/status', statusText());
+  f.files.set('/proc/9/cmdline', Buffer.from('a\0'));
+  assert.deepEqual((await collector.snapshot({ detail: true, pid: 9 })).processDetail, { pid: 9, error: 'exited' });
+  assert.deepEqual((await collector.snapshot({ detail: true, pid: 404 })).processDetail, { pid: 404, error: 'exited' });
+  // Without detail no process detail is ever read.
+  assert.equal('processDetail' in await collector.snapshot({ detail: false, pid: 7 }), false);
+});

@@ -44,6 +44,11 @@ window.__ModuleLoader__.load({
         every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'all interfaces',
         hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
         cpuAverage: 'average of {count} cores (100% = all busy)', sectionFailed: 'This section could not be collected.',
+        detailCommand: 'Command', detailCwd: 'Directory', detailParent: 'Parent', detailStarted: 'Started', detailState: 'State', detailThreads: 'Threads', detailCpuTime: 'CPU time', detailMemory: 'Memory',
+        detailMemoryValue: 'RSS {rss} · virtual {vsz} · swap {swap}', detailStartedValue: '{time} · up {duration}',
+        detailKernel: 'kernel thread (no command line)', detailTruncated: '(truncated)', detailDenied: 'no permission', detailLoading: 'Reading process…',
+        detailExited: 'This process has exited.', detailUnavailable: 'Process details are unavailable.', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed', expand: 'Show details for {name}',
+        'state.R': 'running', 'state.S': 'sleeping', 'state.D': 'waiting on I/O', 'state.Z': 'zombie', 'state.T': 'stopped', 'state.t': 'traced', 'state.I': 'idle', 'state.X': 'dead',
         overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag to resize · double-click to reset',
       },
       zh: {
@@ -82,6 +87,11 @@ window.__ModuleLoader__.load({
         every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '全部接口合计',
         hostSummary: '{hostname} · {cores} · 已运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
         cpuAverage: '{count} 核平均（100% = 全部满载）', sectionFailed: '本项采集失败。',
+        detailCommand: '命令', detailCwd: '目录', detailParent: '父进程', detailStarted: '启动', detailState: '状态', detailThreads: '线程', detailCpuTime: 'CPU 时间', detailMemory: '内存',
+        detailMemoryValue: '实际 {rss} · 虚拟 {vsz} · Swap {swap}', detailStartedValue: '{time} · 已运行 {duration}',
+        detailKernel: '内核线程（无命令行）', detailTruncated: '（已截断）', detailDenied: '无权限', detailLoading: '读取进程信息…',
+        detailExited: '该进程已退出。', detailUnavailable: '无法读取进程详情。', copy: '复制', copied: '已复制', copyFailed: '复制失败', expand: '查看 {name} 的详情',
+        'state.R': '运行中', 'state.S': '睡眠', 'state.D': '等待磁盘 I/O', 'state.Z': '僵尸', 'state.T': '已停止', 'state.t': '被跟踪', 'state.I': '空闲', 'state.X': '已退出',
         overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动调整 · 双击恢复',
       },
     };
@@ -117,6 +127,21 @@ window.__ModuleLoader__.load({
     }
     function memorySummary(memory, t) {
       return `${memoryAmount(memory, t)} · ${percent(ratio(memory?.usedBytes, memory?.totalBytes), t)}`;
+    }
+    // Shell-like rendering of argv: arguments with spaces or special characters are quoted.
+    function formatCommand(args) {
+      if (!Array.isArray(args)) return '';
+      return args.filter((arg) => typeof arg === 'string')
+        .map((arg) => arg !== '' && /^[\w@%+=:,./~-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`).join(' ');
+    }
+    // CPU time like ps(1): H:MM:SS, with days when longer than a day.
+    function cpuClock(seconds) {
+      if (!valid(seconds)) return null;
+      const total = Math.floor(seconds);
+      const days = Math.floor(total / 86400);
+      const pad = (value) => String(value).padStart(2, '0');
+      const clock = `${Math.floor(total / 3600) % 24}:${pad(Math.floor(total / 60) % 60)}:${pad(total % 60)}`;
+      return days ? `${days}-${clock}` : clock;
     }
     // Discrete tone: fallback colour (when color-mix is unsupported) and the unknown/stale state.
     const usageTone = (value) => !valid(value) ? 'unknown' : value >= 90 ? 'critical' : value >= 60 ? 'elevated' : 'normal';
@@ -268,7 +293,7 @@ window.__ModuleLoader__.load({
     // A single store per apply owns polling across all session docks and the root overlay.
     // The injected clock/transport are plain interfaces so tests require neither React nor a DOM.
     function createStore(env) {
-      let state = { data: null, freshAt: null, history: [], open: false, sort: 'cpu', error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false };
+      let state = { data: null, freshAt: null, history: [], open: false, sort: 'cpu', expandedPid: null, error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false };
       const listeners = new Set();
       let docks = 0;
       let overlays = 0;
@@ -313,7 +338,7 @@ window.__ModuleLoader__.load({
         if (timer !== null) env.clearTimeout(timer);
         timer = null;
         queued = false;
-        const request = { controller: new env.AbortController(), cancelled: false, timedOut: false, detail: state.open, sort: state.sort, timeout: null };
+        const request = { controller: new env.AbortController(), cancelled: false, timedOut: false, detail: state.open, sort: state.sort, pid: state.open ? state.expandedPid : null, timeout: null };
         inflight = request;
         lastRequest = { at: env.now(), detail: request.detail, sort: request.sort, status: null, error: null };
         request.timeout = env.setTimeout(() => { request.timedOut = true; request.controller.abort(); }, TIMEOUT_MS);
@@ -321,6 +346,7 @@ window.__ModuleLoader__.load({
           const url = new URL('api/resource-monitor/snapshot', env.baseURI());
           url.searchParams.set('detail', request.detail ? '1' : '0');
           url.searchParams.set('sort', request.sort);
+          if (request.pid !== null) url.searchParams.set('pid', String(request.pid));
           const response = await env.fetch(url, { method: 'GET', credentials: 'same-origin', cache: 'no-store', signal: request.controller.signal });
           lastRequest = { ...lastRequest, status: response.status };
           if (!response.ok) throw { kind: response.status === 401 || response.status === 403 ? 'auth' : 'http', status: response.status };
@@ -332,7 +358,7 @@ window.__ModuleLoader__.load({
             const reset = state.data && data.sampledAt < state.data.sampledAt;
             const freshAt = !state.data || data.sampledAt !== state.data.sampledAt ? env.now() : state.freshAt;
             publish({ data, freshAt, history: appendSample(reset ? [] : state.history, data), error: null,
-              detailPending: state.open && (!request.detail || request.sort !== state.sort),
+              detailPending: state.open && (!request.detail || request.sort !== state.sort || request.pid !== state.expandedPid),
             });
             armStale();
           }
@@ -396,13 +422,21 @@ window.__ModuleLoader__.load({
         },
         setOpen(open) {
           if (disposed || state.open === open) return;
-          publish({ open, detailPending: open, dialogError: false });
+          publish({ open, detailPending: open, dialogError: false, ...(open ? {} : { expandedPid: null }) });
           syncActivity();
         },
         setSort(sort) {
           if (!['cpu', 'memory'].includes(sort) || state.sort === sort) return;
           publish({ sort, detailPending: state.open });
           if (state.open) requestNow();
+        },
+        // Expand one process row (or collapse it when clicked again); its detail rides on the
+        // same single-flight poll, so no extra concurrent request is created.
+        setExpanded(pid) {
+          if (!state.open) return;
+          const next = state.expandedPid === pid ? null : pid;
+          publish({ expandedPid: next, detailPending: next !== null });
+          if (next !== null) requestNow();
         },
         retry() { blocked = false; requestNow(); },
         dialogFailed() { store.setOpen(false); publish({ dialogError: true }); },
@@ -512,6 +546,20 @@ window.__ModuleLoader__.load({
 .dshr-procs .dshr-table{table-layout:fixed;min-width:360px}
 .dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:72px}.dshr-procs col.dshr-c-mem{width:88px}
 .dshr-procs td{overflow:hidden;text-overflow:ellipsis}
+.dshr-proc-row{cursor:pointer}
+.dshr-proc-row[data-open=true]>td{background:var(--dsw-alias-bg-layer-1)}
+.dshr-dialog .dshr-proc-toggle{border:0;padding:0;min-height:0;background:transparent;color:inherit;font:inherit;text-align:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;border-radius:3px}
+.dshr-caret{display:inline-block;width:12px;color:var(--dsw-alias-label-secondary)}
+.dshr-proc-detail-row>td{background:var(--dsw-alias-bg-layer-1);padding:6px 10px 10px 12px!important;white-space:normal;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dshr-proc-detail{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 12px;margin:0}
+.dshr-proc-detail dt{color:var(--dsw-alias-label-secondary)}
+.dshr-proc-detail dd{margin:0;min-width:0;overflow-wrap:anywhere}
+.dshr-proc-facts{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:3px 12px}
+.dshr-proc-facts dd{margin-inline-end:8px}
+.dshr-proc-command{display:flex;align-items:flex-start;gap:8px}
+.dshr-proc-command code{flex:1;min-width:0;max-height:7.5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;line-height:1.5}
+.dshr-dialog .dshr-copy{flex:none;min-height:22px;padding:0 8px;font-size:11px}
+.dshr-proc-pinned{margin-bottom:4px!important;font-weight:600}
 .dshr-dialog .dshr-sort{border:0;padding:0;min-height:0;color:inherit;border-radius:3px}
 .dshr-sort[aria-pressed=true]{color:var(--dsw-alias-label-primary);font-weight:600}
 .dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name pct" "bar bar" "values values";align-items:center;gap:3px 12px;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1)}
@@ -536,7 +584,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -782,12 +830,61 @@ window.__ModuleLoader__.load({
             items.length ? h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': t('processes') }, h('table', { className: 'dshr-table' },
               h('colgroup', null, h('col', { className: 'dshr-c-pid' }), h('col', { className: 'dshr-c-user' }), h('col', null), h('col', { className: 'dshr-c-cpu' }), h('col', { className: 'dshr-c-mem' })),
               h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pid')), h('th', { scope: 'col' }, t('user')), h('th', { scope: 'col' }, t('name')), sortHeader('cpu', 'cpu'), sortHeader('memory', 'rss'))),
-              h('tbody', null, items.map((item) => h('tr', { key: item.pid },
-                h('td', { className: 'dshr-mono dshr-muted' }, item.pid), h('td', { className: 'dshr-muted', title: item.user }, item.user),
-                h('td', { className: 'dshr-mono', title: item.name }, item.name), h('td', { className: 'dshr-num dshr-mono' }, percent(item.cpuPercent, t, false)),
-                h('td', { className: 'dshr-num dshr-mono' }, bytes(item.rssBytes, t)))))))
+              h('tbody', null,
+                // An expanded process that fell out of the top list stays visible at the top.
+                state.expandedPid !== null && !items.some((item) => item.pid === state.expandedPid)
+                  && h(ProcessDetail, { key: `detail-${state.expandedPid}`, state, locale, pinned: true }),
+                items.flatMap((item) => {
+                  const open = state.expandedPid === item.pid;
+                  return [h('tr', { key: item.pid, className: 'dshr-proc-row', 'data-open': open, onClick: () => store.setExpanded(item.pid) },
+                    h('td', { className: 'dshr-mono dshr-muted' }, item.pid), h('td', { className: 'dshr-muted', title: item.user }, item.user),
+                    h('td', { className: 'dshr-mono', title: item.name },
+                      h('button', { type: 'button', className: 'dshr-proc-toggle', 'aria-expanded': open, 'aria-label': t('expand', { name: item.name }),
+                        onClick: (event) => { event.stopPropagation(); store.setExpanded(item.pid); } },
+                        h('span', { className: 'dshr-caret', 'aria-hidden': true }, open ? '▾' : '▸'), item.name)),
+                    h('td', { className: 'dshr-num dshr-mono' }, percent(item.cpuPercent, t, false)),
+                    h('td', { className: 'dshr-num dshr-mono' }, bytes(item.rssBytes, t))),
+                  open && h(ProcessDetail, { key: `detail-${item.pid}`, state, locale })];
+                }))))
               : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noProcesses')),
             h('p', { className: 'dshr-foot' }, t('processCpuNote')));
+        }
+        // Detail row under an expanded process. Rides on the regular poll, so it refreshes
+        // every interval while open. Read-only: no signal or kill actions.
+        function ProcessDetail({ state, locale, pinned = false }) {
+          const [copied, setCopied] = React.useState(null);
+          const detail = state.data?.processDetail?.pid === state.expandedPid ? state.data.processDetail : null;
+          const field = (label, value, className = '') => value !== null && value !== undefined && value !== ''
+            && [h('dt', { key: `${label}-k` }, label), h('dd', { key: `${label}-v`, className }, value)];
+          let body;
+          if (!detail) body = h('p', { className: 'dshr-muted' }, t('detailLoading'));
+          else if (detail.error) body = h('p', { className: 'dshr-muted' }, t(detail.error === 'exited' ? 'detailExited' : 'detailUnavailable'));
+          else {
+            const command = formatCommand(detail.command);
+            const copy = () => {
+              const done = (result) => { setCopied(result); setTimeout(() => setCopied(null), 1500); };
+              if (!navigator.clipboard?.writeText) { done('copyFailed'); return; }
+              navigator.clipboard.writeText(command).then(() => done('copied'), () => done('copyFailed'));
+            };
+            const started = valid(detail.startedAt)
+              ? t('detailStartedValue', { time: time(detail.startedAt, locale, t), duration: duration(Math.max(0, (hostNow(state) - detail.startedAt) / 1000), t) }) : null;
+            const stateName = Object.hasOwn(dictionaries.en, `state.${detail.state}`) ? `${t(`state.${detail.state}`)} (${detail.state})` : detail.state;
+            body = h('dl', { className: 'dshr-proc-detail' },
+              h('dt', null, t('detailCommand')),
+              h('dd', { className: 'dshr-proc-command' },
+                command ? h('code', { className: 'dshr-mono' }, command, detail.commandTruncated ? ` ${t('detailTruncated')}` : '')
+                  : h('span', { className: 'dshr-muted' }, t('detailKernel')),
+                command && h('button', { type: 'button', className: 'dshr-copy', onClick: copy }, t(copied ?? 'copy'))),
+              field(t('detailCwd'), detail.cwd ?? (detail.cwdError === 'denied' ? h('span', { className: 'dshr-muted' }, t('detailDenied')) : null), 'dshr-mono'),
+              field(t('detailParent'), detail.ppid > 0 ? `${detail.parentName ?? t('unavailable')} (${detail.ppid})` : null, 'dshr-mono'),
+              field(t('detailStarted'), started),
+              h('div', { className: 'dshr-proc-facts' },
+                field(t('detailState'), stateName), field(t('detailThreads'), valid(detail.threads) ? String(detail.threads) : null, 'dshr-mono'),
+                field(t('detailCpuTime'), cpuClock(detail.cpuTimeSeconds), 'dshr-mono')),
+              field(t('detailMemory'), t('detailMemoryValue', { rss: bytes(detail.rssBytes, t), vsz: bytes(detail.vmSizeBytes, t), swap: bytes(detail.swapBytes, t) }), 'dshr-mono'));
+          }
+          return h('tr', { className: 'dshr-proc-detail-row' }, h('td', { colSpan: 5 },
+            pinned && detail?.name && h('p', { className: 'dshr-proc-pinned dshr-mono' }, `${detail.name} (${detail.pid})`), body));
         }
         // Draggable divider: a vertical line resizes columns left/right, a horizontal one
         // resizes rows up/down. Values are percentages of the containing element; arrow keys

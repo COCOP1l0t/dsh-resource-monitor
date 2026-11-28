@@ -182,10 +182,43 @@ export function parseProcessStat(text) {
   return {
     pid,
     name: text.slice(open + 2, close).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 256),
+    state: fields[0],
+    ppid: safeNumber(counter(fields[1])),
     ticks: counter(fields[11]) + counter(fields[12]),
+    threads: safeNumber(counter(fields[17])),
     starttime: counter(fields[19]),
+    vsizeBytes: counter(fields[20]),
     rssPages: counter(fields[21]),
   };
+}
+
+/** Extra /proc/PID/status fields used only by the single-process detail view. */
+export function parseProcessStatusDetail(text) {
+  const kib = (key) => {
+    const match = new RegExp(`^${key}:\\s+(\\d+)\\s+kB\\s*$`, 'm').exec(String(text));
+    return match ? safeNumber(counter(match[1]) * 1024n) : null;
+  };
+  return { swapBytes: kib('VmSwap') };
+}
+
+const CMDLINE_MAX_BYTES = 64 * 1024;
+const CMDLINE_MAX_ARGS = 1024;
+
+/** NUL-separated argv; empty for kernel threads. Bounded so one process cannot bloat a response. */
+export function parseCmdline(buffer) {
+  const bytes = Buffer.isBuffer(buffer) ? buffer : Buffer.from(String(buffer));
+  const truncatedBytes = bytes.length > CMDLINE_MAX_BYTES;
+  const parts = bytes.subarray(0, CMDLINE_MAX_BYTES).toString('utf8').split('\0');
+  if (parts.at(-1) === '') parts.pop();
+  const args = parts.slice(0, CMDLINE_MAX_ARGS).map(arg => arg.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' '));
+  return { args, truncated: truncatedBytes || parts.length > CMDLINE_MAX_ARGS };
+}
+
+/** Boot time in epoch seconds from the btime line of /proc/stat. */
+export function parseBootTime(text) {
+  const match = /^btime\s+(\d+)\s*$/m.exec(String(text));
+  if (!match) throw new Error('Boot time is unavailable');
+  return safeNumber(counter(match[1]));
 }
 
 export function parseProcessStatus(text) {

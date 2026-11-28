@@ -7,6 +7,7 @@ import {
   cpuUsage, discoverCapacityTargets, diskUsage, networkUsage, parseAuxv,
   parseCpuStat, parseDiskstats, parseMeminfo, parseNetDev, parsePasswd,
   parseProcessStat, parseProcessStatus, processCpuPercent, safeNumber, selectLeafInterfaces,
+  parseBootTime, parseCmdline, parseProcessStatusDetail,
 } from './linux.js';
 
 export * from './linux.js';
@@ -350,11 +351,60 @@ export function createCollector(options = {}) {
       .finally(() => { capacityFlight = undefined; });
   }
 
-  async function snapshot({ detail = false, sort = 'cpu' } = {}) {
+  // One process, read on demand when the user expands its row. stat is read before and
+  // after the other files: a changed starttime means the PID was reused mid-read.
+  async function processDetail(pid) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) return { pid, error: 'invalid' };
+    const base = `/proc/${pid}`;
+    try {
+      await ensureMetadata();
+      const first = parseProcessStat(await read(`${base}/stat`));
+      const [statusText, cmdline, procStat] = await Promise.all([
+        read(`${base}/status`), read(`${base}/cmdline`, true), read('/proc/stat'),
+      ]);
+      let cwd = null;
+      let cwdError = null;
+      try {
+        if (typeof fs.readlink !== 'function') throw Object.assign(new Error('unsupported'), { code: 'ENOSYS' });
+        cwd = String(await fs.readlink(`${base}/cwd`)).slice(0, 4096);
+      } catch (error) {
+        cwdError = error?.code === 'EACCES' || error?.code === 'EPERM' ? 'denied' : 'unavailable';
+      }
+      let parentName = null;
+      if (first.ppid > 0) {
+        try { parentName = parseProcessStat(await read(`/proc/${first.ppid}/stat`)).name; } catch { /* Parent exited. */ }
+      }
+      const last = parseProcessStat(await read(`${base}/stat`));
+      if (last.pid !== pid || last.starttime !== first.starttime) return { pid, error: 'exited' };
+      const status = parseProcessStatus(statusText);
+      const extra = parseProcessStatusDetail(statusText);
+      const command = parseCmdline(cmdline);
+      const ticks = clockTicks;
+      const bootTime = parseBootTime(procStat);
+      return {
+        pid, name: last.name, state: last.state, user: users.get(status.uid) ?? String(status.uid),
+        ppid: last.ppid, parentName, threads: last.threads,
+        command: command.args, commandTruncated: command.truncated, cwd, cwdError,
+        startedAt: ticks ? Math.round((bootTime + Number(last.starttime) / ticks) * 1000) : null,
+        cpuTimeSeconds: ticks ? Number(last.ticks) / ticks : null,
+        rssBytes: status.rssBytes ?? (pageSize ? safeNumber(last.rssPages * BigInt(pageSize)) : null),
+        vmSizeBytes: last.vsizeBytes <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(last.vsizeBytes) : null,
+        swapBytes: extra.swapBytes, sampledAt: now(),
+      };
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ESRCH') return { pid, error: 'exited' };
+      if (error?.code === 'EACCES' || error?.code === 'EPERM') return { pid, error: 'denied' };
+      return { pid, error: 'unavailable' };
+    }
+  }
+
+  async function snapshot({ detail = false, sort = 'cpu', pid } = {}) {
     if (disposed) throw new Error('Collector has been disposed');
     sort = sort === 'memory' ? 'memory' : 'cpu';
     if (detail) refreshCapacity();
-    await Promise.all([ensureAggregate(), ...(detail ? [ensureProcesses()] : [])]);
+    const detailPid = detail && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+    const [, , expanded] = await Promise.all([ensureAggregate(), detail ? ensureProcesses() : null,
+      detailPid !== null ? processDetail(detailPid) : null]);
     if (disposed) throw new Error('Collector has been disposed');
     let processes = null;
     if (detail && processCache) {
@@ -367,6 +417,7 @@ export function createCollector(options = {}) {
     }
     // Callers cannot mutate a shared cache and affect another session's response.
     return structuredClone({ ...aggregate, processes, capacities: detail ? capacity.snapshot() : [],
+      ...(expanded ? { processDetail: expanded } : {}),
       errors: [...aggregate.errors, ...(detail ? [...processErrors, ...capacityErrors] : [])],
       diagnostics: { ...aggregate.diagnostics, ...(detail && processDurationMs !== undefined ? { processDurationMs } : {}) },
     });

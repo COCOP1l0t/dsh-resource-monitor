@@ -77,7 +77,7 @@ test('capacity keeps last complete values during refresh and shows full paths wi
   assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);
   for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(capacity.includes(key), key);
   // Only process cells may truncate (full text kept in title); storage paths always wrap.
-  assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td']);
+  assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td', '.dshr-dialog .dshr-proc-toggle']);
   assert.match(section('Processes', 'Overlay'), /title: item\.name/);
   assert.match(rule('.dshr-cap-name'), /overflow-wrap:anywhere/);
 });
@@ -110,4 +110,18 @@ test('panes are resizable with accessible pointer and keyboard splitters', () =>
   assert.match(rule('.dshr-split-y'), /cursor:row-resize/);
   assert.match(rule('.dshr-split'), /touch-action:none/);
   assert.match(panel, /\.dshr-split\{display:none\}/);
+});
+
+test('process rows expand in place to show command, directory, parent and runtime facts', () => {
+  const processes = section('Processes', 'ProcessDetail');
+  assert.match(processes, /onClick: \(\) => store\.setExpanded\(item\.pid\)/);
+  assert.match(processes, /'aria-expanded': open/);
+  assert.match(processes, /open && h\(ProcessDetail/);
+  const detail = section('ProcessDetail', 'Splitter');
+  for (const key of ['detailCommand', 'detailCwd', 'detailParent', 'detailStarted', 'detailState', 'detailThreads', 'detailCpuTime', 'detailMemory', 'detailExited', 'detailDenied', 'copy']) assert.ok(detail.includes(`'${key}'`), key);
+  // Command is shown verbatim (no masking) and can be copied.
+  assert.match(detail, /const command = formatCommand\(detail\.command\)/);
+  assert.match(detail, /navigator\.clipboard\.writeText\(command\)/);
+  assert.doesNotMatch(detail, /mask|redact|\*\*\*/i);
+  assert.match(rule('.dshr-proc-command code'), /white-space:pre-wrap;overflow-wrap:anywhere/);
 });
