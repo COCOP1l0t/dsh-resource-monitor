@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Linux resource monitor scaffold",
-    "description": "Development scaffold only, disabled by default. Monitoring is not implemented: no status strip, panel, sampling, or API is provided, even if enabled. Not installed or verified in DSH. See the repository README for local checks and the design notes."
+    "description": "Development scaffold only, disabled by default. Monitoring is not implemented: no status strip, panel, sampling, or API is provided, even if enabled. See the repository README for local checks and the design notes."
   }
 }

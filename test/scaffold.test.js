@@ -115,7 +115,7 @@ test('localized metadata accurately labels the scaffold', async () => {
     assert.match(meta.title, /scaffold|骨架/i);
     assert.match(meta.description, /not implemented|尚未实现/i);
     assert.match(meta.description, /disabled by default|默认禁用/i);
-    assert.match(meta.description, /Not installed|尚未在 DSH 中安装验证/);
+    assert.doesNotMatch(meta.description, /Not installed|尚未在 DSH 中安装验证/);
   }
 });
 
