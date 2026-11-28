@@ -2,10 +2,6 @@
 
 在 DeepSeek Harness 里实时查看这台 Linux 机器的 CPU、内存、磁盘、网络和进程。
 
-![顶部资源框](docs/screenshots/header.png)
-
-![资源面板](docs/screenshots/panel.png)
-
 ## 展示什么
 
 **顶部资源框**（聊天页右上角）
