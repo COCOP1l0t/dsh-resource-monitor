@@ -1,0 +1,46 @@
+{
+  "name": "@caminowang/dsh-resource-monitor",
+  "version": "0.1.0-dev.0",
+  "description": "Scaffold for a DSH Linux resource monitor; monitoring is not implemented.",
+  "private": true,
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "dsh": "0.2.2-rc.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+ssh://git@git.woa.com/caminowang/dsh-resource-monitor.git"
+  },
+  "homepage": "https://git.woa.com/caminowang/dsh-resource-monitor",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "docs",
+    "test"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check index.js && node --check client.js && node --check test/scaffold.test.js"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": []
+    }
+  }
+}

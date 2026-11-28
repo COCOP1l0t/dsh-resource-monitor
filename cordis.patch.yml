@@ -1,0 +1,4 @@
+- insert:
+    - id: caminowang-resource-monitor
+      name: '@caminowang/dsh-resource-monitor'
+      disabled: true
