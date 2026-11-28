@@ -1,7 +1,7 @@
 {
   "name": "@caminowang/dsh-resource-monitor",
-  "version": "0.1.0-dev.0",
-  "description": "Scaffold for a DSH Linux resource monitor; monitoring is not implemented.",
+  "version": "0.1.0",
+  "description": "Lightweight Linux resource monitor for DSH: live status strip, resource dashboard, disk capacity and top processes.",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",
@@ -22,16 +22,24 @@
   "files": [
     "index.js",
     "client.js",
+    "host",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
     "README.md",
     "docs",
-    "test"
+    "test",
+    "scripts"
   ],
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "~3.19.0"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "3.19.0"
+  },
   "scripts": {
-    "test": "node --test",
-    "check": "node --check index.js && node --check client.js && node --check test/scaffold.test.js"
+    "test": "node --test test/*.test.js",
+    "check": "node scripts/check.mjs"
   },
   "dsh": {
     "bundle": {
@@ -40,7 +48,7 @@
     "client": {
       "platform": "web",
       "immediately": true,
-      "inject": []
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale"]
     }
   }
 }

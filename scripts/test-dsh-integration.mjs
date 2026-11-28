@@ -1,0 +1,51 @@
+// Run against the installed DSH runtime, without a browser token or a replacement server.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { apply, Config, SNAPSHOT_PATH } from '../index.js';
+
+if (!process.env.DSH_INSTALL_DIR) throw new Error('Run this check inside a DSH session.');
+const require = createRequire(`${process.env.DSH_INSTALL_DIR}/package.json`);
+const { Context } = await import(pathToFileURL(require.resolve('@deepseek-ai/cordis')));
+const { HostConnectionService } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-client-connection')));
+const ctx = new Context();
+try {
+  // No HTTP socket is opened and no authentication material is read or persisted.
+  await ctx.plugin((owner) => { new HostConnectionService(owner, [], {}); });
+  const connection = ctx.get('connection');
+  assert.ok(connection);
+  const plugin = await ctx.plugin({ name: 'resource-monitor-integration', inject: ['connection'], apply }, Config({}));
+  const handler = connection.createSharedFetchHandler('/api');
+  const req = () => new Request(`http://localhost${SNAPSHOT_PATH}`);
+  const response = await handler.fetch(req(), connection.browserPeer);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.equal(payload.schemaVersion, 1);
+  assert.ok(payload.memory.totalBytes > 0);
+  assert.equal(payload.processes, null);
+  const detailRequest = () => new Request(`http://localhost${SNAPSHOT_PATH}?detail=1&sort=memory`);
+  await handler.fetch(detailRequest(), connection.browserPeer);
+  await delay(2100);
+  const second = await (await handler.fetch(detailRequest(), connection.browserPeer)).json();
+  assert.equal(second.errors.length, 0);
+  assert.equal(typeof second.cpu.percent, 'number');
+  assert.ok(second.cpu.percent >= 0 && second.cpu.percent <= 100);
+  assert.ok(second.disks.devices.every(device => typeof device.readBytesPerSecond === 'number'));
+  assert.ok(second.network.interfaces.every(item => typeof item.receiveBytesPerSecond === 'number'));
+  assert.ok(second.processes.items.length > 0);
+  assert.ok(second.processes.items.some(item => typeof item.cpuPercent === 'number'));
+  assert.ok(second.capacities.length > 0);
+  assert.ok(second.capacities.every(item => item.status === 'ok'));
+  console.log(JSON.stringify({check:'DSH second interval and asynchronous capacity', cpuPercent:second.cpu.percent, processes:second.processes.total, capacityStatuses:second.capacities.map(item=>({fsType:item.fsType,status:item.status})), status:'passed'}));
+  const forbidden = await handler.fetch(req(), { principal: { kind: 'guest' } });
+  assert.equal(forbidden.status, 403);
+  await plugin.dispose();
+  assert.equal((await handler.fetch(req(), connection.browserPeer)).status, 404);
+  const again = await ctx.plugin({ name: 'resource-monitor-integration-2', inject: ['connection'], apply }, Config({}));
+  assert.equal((await handler.fetch(req(), connection.browserPeer)).status, 200);
+  await again.dispose();
+  console.log(JSON.stringify({ check: 'DSH owner-only route, actual sampling, unload and re-enable', status: 'passed', host: payload.host.hostname, cpuCount: payload.host.cpuCount }));
+} finally {
+  await ctx.fiber.dispose();
+}

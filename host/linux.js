@@ -1,0 +1,323 @@
+// Pure Linux parsers: counters stay bigint until subtraction, never enter JSON.
+const MAX_COUNTER = (1n << 64n) - 1n;
+const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
+
+function counter(value) {
+  if (!/^\d{1,20}$/.test(value ?? '')) throw new Error('Invalid unsigned counter');
+  const result = BigInt(value);
+  if (result > MAX_COUNTER) throw new Error('Counter out of range');
+  return result;
+}
+
+export function safeNumber(value) {
+  if (typeof value !== 'bigint' || value < 0n || value > MAX_SAFE) {
+    throw new Error('Value exceeds the safe JSON integer range');
+  }
+  return Number(value);
+}
+
+export function parseCpuStat(text) {
+  const cpus = new Map();
+  for (const line of String(text).split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    if (!/^cpu\d*$/.test(fields[0])) continue;
+    try {
+      if (fields.length < 5) throw new Error('Missing CPU counters');
+      // user/nice already INCLUDE guest/guest_nice. Only the first eight
+      // counters are summed, so guests are not counted a second time.
+      const ticks = Array.from({ length: 8 }, (_, i) => counter(fields[i + 1] ?? '0'));
+      cpus.set(fields[0], ticks);
+    } catch (error) {
+      if (fields[0] === 'cpu') throw error;
+    }
+  }
+  if (!cpus.has('cpu')) throw new Error('Missing aggregate CPU counters');
+  return cpus;
+}
+
+export function cpuUsage(current, previous) {
+  const unavailable = { percent: null, iowaitPercent: null, stealPercent: null };
+  if (!previous || previous.length !== current.length) return unavailable;
+  const delta = current.map((value, i) => value - previous[i]);
+  if (delta.some(value => value < 0n)) return unavailable;
+  const total = delta.reduce((sum, value) => sum + value, 0n);
+  if (total === 0n) return unavailable;
+  const percent = value => Math.max(0, Math.min(100, Number(value) / Number(total) * 100));
+  return {
+    percent: percent(total - delta[3] - delta[4]),
+    iowaitPercent: percent(delta[4]),
+    stealPercent: percent(delta[7]),
+  };
+}
+
+export function parseMeminfo(text) {
+  const values = new Map();
+  for (const line of String(text).split('\n')) {
+    const match = /^([A-Za-z_()]+):\s+(\d+)\s+kB\s*$/.exec(line);
+    if (match) values.set(match[1], counter(match[2]) * 1024n);
+  }
+  if (!values.has('MemTotal') || !values.has('MemAvailable')) {
+    throw new Error('MemTotal or MemAvailable is unavailable');
+  }
+  const total = values.get('MemTotal');
+  const available = values.get('MemAvailable');
+  if (available > total) throw new Error('MemAvailable exceeds MemTotal');
+  const swapTotal = values.get('SwapTotal');
+  const swapFree = values.get('SwapFree');
+  if (swapTotal !== undefined && swapFree > swapTotal) throw new Error('Invalid swap counters');
+  const cached = values.has('Cached')
+    ? values.get('Cached') + (values.get('SReclaimable') ?? 0n) - (values.get('Shmem') ?? 0n)
+    : null;
+  return {
+    totalBytes: safeNumber(total),
+    usedBytes: safeNumber(total - available),
+    availableBytes: safeNumber(available),
+    cachedBytes: cached === null ? null : safeNumber(cached < 0n ? 0n : cached),
+    swapTotalBytes: swapTotal === undefined ? null : safeNumber(swapTotal),
+    swapUsedBytes: swapTotal === undefined || swapFree === undefined ? null : safeNumber(swapTotal - swapFree),
+  };
+}
+
+export function isWholeDevice(name) {
+  // /sys/block is the authoritative whole-device set. Skip memory/loop and
+  // stacked dm/md devices, whose underlying physical I/O would be counted twice.
+  return !/^(?:loop\d|ram\d|zram\d|dm-|md\d|fd\d)/.test(name);
+}
+
+export function parseDiskstats(text, wholeDevices) {
+  const devices = new Map();
+  for (const line of String(text).split('\n')) {
+    const fields = line.trim().split(/\s+/);
+    const name = fields[2];
+    if (!name || !wholeDevices.has(name) || !isWholeDevice(name)) continue;
+    if (fields.length < 14) throw new Error(`Incomplete disk counters: ${name}`);
+    devices.set(name, {
+      readOps: counter(fields[3]), readSectors: counter(fields[5]), readMs: counter(fields[6]),
+      writeOps: counter(fields[7]), writeSectors: counter(fields[9]), writeMs: counter(fields[10]),
+      ioMs: counter(fields[12]),
+    });
+  }
+  return devices;
+}
+
+export function diskUsage(name, current, previous, elapsedMs) {
+  const result = { name, readBytesPerSecond: null, writeBytesPerSecond: null,
+    readIops: null, writeIops: null, awaitMs: null, utilPercent: null };
+  if (!previous || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return result;
+  const delta = {};
+  for (const key of Object.keys(current)) {
+    delta[key] = current[key] - previous[key];
+    if (delta[key] < 0n || delta[key] > MAX_SAFE) return result;
+  }
+  const seconds = elapsedMs / 1000;
+  const rate = value => {
+    const result = value / seconds;
+    return Number.isFinite(result) ? result : null;
+  };
+  // Linux diskstats sectors are always 512 bytes, including 4K-sector devices.
+  result.readBytesPerSecond = rate(Number(delta.readSectors) * 512);
+  result.writeBytesPerSecond = rate(Number(delta.writeSectors) * 512);
+  result.readIops = rate(Number(delta.readOps));
+  result.writeIops = rate(Number(delta.writeOps));
+  const operations = delta.readOps + delta.writeOps;
+  result.awaitMs = operations === 0n ? 0 : Number(delta.readMs + delta.writeMs) / Number(operations);
+  result.utilPercent = Math.max(0, Math.min(100, Number(delta.ioMs) / elapsedMs * 100));
+  return result;
+}
+
+export function isVisibleInterface(name) {
+  // Physical and VM interfaces (eth/en/ib/wlan/...) remain visible by default.
+  return name !== 'lo' && !/^(?:veth|docker|br(?:-|\d)|virbr|cni|flannel|cali|cbr|kube|tun\d|tap\d|tailscale|wg\d|zt|dummy|ifb|sit\d|ip6tnl|gre\d|gretap|erspan|vxlan)/.test(name);
+}
+
+export function selectLeafInterfaces(names, topology) {
+  const selected = new Set(names);
+  const validIndex = value => Number.isSafeInteger(value) && value > 0;
+  return names.filter(name => {
+    const info = topology.get(name);
+    if (!info || info.error || !validIndex(info.index) || !validIndex(info.link)) return true;
+    // iflink may refer to a peer in another netns and its numeric index can
+    // collide with an unrelated local NIC. Only lower_* proves local stacking.
+    return !(info.lower ?? []).some(lower => selected.has(lower));
+  });
+}
+
+export function parseNetDev(text, filter = isVisibleInterface) {
+  const interfaces = new Map();
+  for (const line of String(text).split('\n')) {
+    const colon = line.lastIndexOf(':');
+    if (colon < 0) continue;
+    const name = line.slice(0, colon).trim();
+    if (!name || !filter(name)) continue;
+    const fields = line.slice(colon + 1).trim().split(/\s+/);
+    if (fields.length < 16) throw new Error(`Incomplete network counters: ${name}`);
+    interfaces.set(name, { receive: counter(fields[0]), transmit: counter(fields[8]) });
+  }
+  return interfaces;
+}
+
+export function networkUsage(name, current, previous, elapsedMs) {
+  const result = { name, receiveBytesPerSecond: null, transmitBytesPerSecond: null };
+  if (!previous || !Number.isFinite(elapsedMs) || elapsedMs <= 0) return result;
+  const receive = current.receive - previous.receive;
+  const transmit = current.transmit - previous.transmit;
+  if (receive < 0n || transmit < 0n || receive > MAX_SAFE || transmit > MAX_SAFE) return result;
+  const receiveRate = Number(receive) * 1000 / elapsedMs;
+  const transmitRate = Number(transmit) * 1000 / elapsedMs;
+  result.receiveBytesPerSecond = Number.isFinite(receiveRate) ? receiveRate : null;
+  result.transmitBytesPerSecond = Number.isFinite(transmitRate) ? transmitRate : null;
+  return result;
+}
+
+export function parseProcessStat(text) {
+  text = String(text).trim();
+  const open = text.indexOf(' (');
+  const close = text.lastIndexOf(') ');
+  if (open < 1 || close <= open || !/^\d+$/.test(text.slice(0, open))) throw new Error('Invalid process stat');
+  const pid = Number(text.slice(0, open));
+  const fields = text.slice(close + 2).trim().split(/\s+/);
+  if (!Number.isSafeInteger(pid) || pid <= 0 || fields.length < 22 || !/^[A-Za-z]$/.test(fields[0])) {
+    throw new Error('Incomplete process stat');
+  }
+  return {
+    pid,
+    name: text.slice(open + 2, close).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 256),
+    ticks: counter(fields[11]) + counter(fields[12]),
+    starttime: counter(fields[19]),
+    rssPages: counter(fields[21]),
+  };
+}
+
+export function parseProcessStatus(text) {
+  const uid = /^Uid:\s+(\d+)\b/m.exec(String(text));
+  if (!uid) throw new Error('Process UID is unavailable');
+  const rss = /^VmRSS:\s+(\d+)\s+kB\s*$/m.exec(String(text));
+  return { uid: safeNumber(counter(uid[1])), rssBytes: rss ? safeNumber(counter(rss[1]) * 1024n) : null };
+}
+
+export function parsePasswd(text) {
+  const users = new Map();
+  for (const line of String(text).split('\n')) {
+    const fields = line.split(':');
+    if (fields.length >= 7 && fields[0] && /^\d+$/.test(fields[2])) {
+      const uid = Number(fields[2]);
+      if (Number.isSafeInteger(uid) && !users.has(uid)) users.set(uid, fields[0].slice(0, 256));
+    }
+  }
+  return users;
+}
+
+export function parseAuxv(buffer, wordSize = 8, littleEndian = true) {
+  if (!Buffer.isBuffer(buffer) || ![4, 8].includes(wordSize) || buffer.length % (2 * wordSize) !== 0) {
+    throw new Error('Invalid auxv');
+  }
+  const read = wordSize === 8
+    ? offset => littleEndian ? buffer.readBigUInt64LE(offset) : buffer.readBigUInt64BE(offset)
+    : offset => BigInt(littleEndian ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset));
+  const result = {};
+  for (let offset = 0; offset < buffer.length; offset += 2 * wordSize) {
+    const key = read(offset);
+    if (key === 0n) break;
+    const value = read(offset + wordSize);
+    if (key === 6n || key === 17n) {
+      if (value === 0n) throw new Error('Invalid auxv scale');
+      result[key === 6n ? 'pageSize' : 'clockTicks'] = safeNumber(value);
+    }
+  }
+  return result;
+}
+
+export function processCpuPercent(current, previous, clockTicks) {
+  if (!previous || current.starttime !== previous.starttime || current.ticks < previous.ticks) return null;
+  const elapsedMs = current.at - previous.at;
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0 || !Number.isFinite(clockTicks) || clockTicks <= 0) return null;
+  const delta = current.ticks - previous.ticks;
+  if (delta > MAX_SAFE) return null;
+  // 100% = one fully occupied logical CPU. Multithreaded processes may exceed 100%.
+  const percent = Number(delta) / clockTicks / (elapsedMs / 1000) * 100;
+  return Number.isFinite(percent) ? percent : null;
+}
+
+// Non-enumerable internal metadata is never part of snapshot JSON.
+export const CAPACITY_MOUNT = Symbol('capacityMountIdentity');
+
+const localTypes = new Set(['ext4', 'xfs', 'btrfs']);
+const cephTypes = new Set(['ceph', 'fuse.dop-fuse']);
+const decodeMount = value => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
+
+export function parseMountinfo(text) {
+  const mounts = [];
+  for (const line of String(text).split('\n')) {
+    const fields = line.split(' ');
+    const separator = fields.indexOf('-');
+    if (separator < 6 || fields.length < separator + 4 || !/^\d+$/.test(fields[0]) || !/^\d+:\d+$/.test(fields[2])) continue;
+    const path = decodeMount(fields[4]);
+    const root = decodeMount(fields[3]);
+    if (!path.startsWith('/') || /\0/.test(path + root)) continue;
+    mounts.push({ id: fields[0], parentId: fields[1], path, root, device: fields[2], fsType: fields[separator + 1] });
+  }
+  return mounts;
+}
+
+export function resolveMount(mounts, path) {
+  // Later entries at the same mountpoint represent a visible overmount; never
+  // prefer an earlier hidden filesystem simply because lengths are equal.
+  let selected;
+  for (const mount of mounts) {
+    if ((mount.path === '/' || path === mount.path || path.startsWith(`${mount.path}/`)) &&
+      (!selected || mount.path.length >= selected.path.length)) selected = mount;
+  }
+  return selected;
+}
+
+export function assertMountIdentity(text, path, expected) {
+  const actual = resolveMount(parseMountinfo(text), path);
+  if (!actual || actual.path !== expected.path) throw Object.assign(new Error('Target mount disappeared'), { code: 'UNMOUNTED' });
+  for (const key of ['id', 'device', 'root', 'fsType', 'path']) {
+    if (actual[key] !== expected[key]) throw Object.assign(new Error('Target mount changed'), { code: 'MOUNT_CHANGED' });
+  }
+}
+
+function targetMetadata(path, mount, label) {
+  const fsType = mount?.fsType ?? 'unknown';
+  const ceph = cephTypes.has(fsType);
+  const target = { path, fsType, scope: ceph || !mount ? 'mount' : 'filesystem' };
+  if (typeof label === 'string' && label.trim()) target.label = label.trim().slice(0, 120);
+  if (ceph) target.labelKey = 'ceph';
+  else if (path === '/') target.labelKey = 'system';
+  else if (path === '/data') target.labelKey = 'data';
+  if (mount) Object.defineProperty(target, CAPACITY_MOUNT, { value: { ...mount } });
+  return target;
+}
+
+export function discoverCapacityTargets(text, overrides) {
+  // Collapse overmounts before filesystem de-duplication or type filtering.
+  const mounts = [...new Map(parseMountinfo(text).map(mount => [mount.path, mount])).values()];
+  if (overrides !== undefined) {
+    if (!Array.isArray(overrides)) throw new TypeError('capacityTargets must be an array');
+    const seen = new Set();
+    return overrides.map(target => {
+      if (!target || typeof target.path !== 'string' || !target.path.startsWith('/') || target.path.includes('\0') || target.path.length > 4096) {
+        throw new TypeError('Capacity target must have an absolute path');
+      }
+      // Normalize lexically only; never resolve symlinks or enumerate a target.
+      const parts = [];
+      for (const part of target.path.split('/')) {
+        if (part === '..') parts.pop();
+        else if (part && part !== '.') parts.push(part);
+      }
+      const path = `/${parts.join('/')}`;
+      const mount = resolveMount(mounts, path);
+      return targetMetadata(path, mount, target.label);
+    }).filter(target => !seen.has(target.path) && seen.add(target.path));
+  }
+  const seen = new Set();
+  return mounts.filter(mount => localTypes.has(mount.fsType) || cephTypes.has(mount.fsType))
+    .sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))
+    .filter(mount => {
+      const key = `${mount.fsType}:${mount.device}${cephTypes.has(mount.fsType) ? `:${mount.root}` : ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }).map(mount => targetMetadata(mount.path, mount));
+}

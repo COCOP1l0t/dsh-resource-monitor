@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Linux resource monitor scaffold",
-    "description": "Development scaffold only, disabled by default. Monitoring is not implemented: no status strip, panel, sampling, or API is provided, even if enabled. See the repository README for local checks and the design notes."
+    "title": "Linux resource monitor",
+    "description": "Live CPU, memory and local disk I/O in the composer, with a detailed host dashboard for per-core load, network traffic, storage capacity and top processes. Read-only; pauses polling while hidden."
   }
 }
