@@ -7,9 +7,10 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 const panel = source.match(/const PANEL_CSS = `([\s\S]*?)`;/)?.[1];
 const section = (name, next) => source.slice(source.indexOf(`function ${name}(`), source.indexOf(`function ${next}(`));
 const rule = (selector) => {
-  const start = panel.indexOf(`${selector}{`);
+  // Match whole rules only: the selector must start a line.
+  const start = panel.indexOf(`\n${selector}{`);
   assert.notEqual(start, -1, `Missing ${selector}`);
-  return panel.slice(start, panel.indexOf('}', start) + 1);
+  return panel.slice(start + 1, panel.indexOf('}', start) + 1);
 };
 
 test('one centred surface: no nested cards, hairline sections, readable type', () => {
@@ -21,8 +22,8 @@ test('one centred surface: no nested cards, hairline sections, readable type', (
   assert.doesNotMatch(rule('.dshr-sec'), /background|border-radius/);
   // Nothing smaller than 11px anywhere in the panel.
   for (const match of panel.matchAll(/font-size:(\d+)px/g)) assert.ok(Number(match[1]) >= 11, match[0]);
-  assert.match(rule('.dshr-body'), /grid-template-columns:minmax\(0,7fr\) minmax\(0,5fr\)/);
-  assert.match(panel, /@media\(max-width:900px\)\{\.dshr-body\{grid-template-columns:minmax\(0,1fr\)\}/);
+  assert.match(rule('.dshr-body'), /grid-template-columns:minmax\(0,var\(--dshr-split-x,58%\)\) 8px minmax\(0,1fr\)/);
+  assert.match(panel, /@media\(max-width:900px\)\{\.dshr-dialog\{height:auto\}\.dshr-body\{display:block;overflow:auto\}/);
 });
 
 test('brand colour is not used for data; series are distinguished by stroke style', () => {
@@ -62,10 +63,16 @@ test('every metric survives the redesign', () => {
 });
 
 test('capacity keeps last complete values during refresh and shows full paths without truncation', () => {
-  // Storage sits at the top of the side column so it is visible without scrolling.
-  assert.match(source, /className: 'dshr-col dshr-side' \}, h\(Capacities, \{ state, locale \}\), h\(Processes, \{ state, locale \}\)\)/);
-  assert.match(rule('.dshr-cap'), /grid-template-columns:minmax\(0,1fr\) auto/);
   const capacity = section('Capacities', 'Processes');
+  // Storage sits at the top of the side column so it is visible without scrolling.
+  assert.match(source, /className: 'dshr-pane', tabIndex: 0, role: 'region', 'aria-label': t\('capacities'\) \}, h\(Capacities[\s\S]*?h\(Splitter, \{ orientation: 'horizontal'[\s\S]*?h\(Processes,/);
+  // Fixed areas: no line of text can squeeze the disk name into a vertical column.
+  assert.match(rule('.dshr-cap'), /grid-template-areas:"name pct" "bar bar" "values values"/);
+  assert.match(rule('.dshr-cap-values'), /grid-area:values;min-width:0/);
+  assert.doesNotMatch(rule('.dshr-cap-values'), /nowrap/);
+  // A routine refresh of a disk with values is silent; "calculating" only before the first result.
+  assert.match(capacity, /const refreshing = item\.status === 'loading' && hasCapacity/);
+  assert.match(capacity, /const fresh = \(item\.status === 'ok' \|\| refreshing\) && !old/);
   assert.match(capacity, /const hasCapacity = valid\(item\.totalBytes\)/);
   assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);
   for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(capacity.includes(key), key);
@@ -78,10 +85,29 @@ test('capacity keeps last complete values during refresh and shows full paths wi
 test('native dialog, keyboard scroll and theme-only colours remain intact', () => {
   assert.match(rule('.dshr-dialog'), /pointer-events:auto/);
   assert.match(rule('.dshr-dialog::backdrop'), /pointer-events:auto/);
-  assert.match(rule('.dshr-body'), /overflow:auto;[\s\S]*min-height:0/);
-  assert.match(source, /className: 'dshr-body', tabIndex: 0, role: 'region'/);
+  assert.match(rule('.dshr-col'), /min-height:0;overflow:auto/);
+  assert.match(rule('.dshr-pane'), /min-height:0;min-width:0;overflow:auto/);
+  assert.match(source, /className: 'dshr-col', tabIndex: 0, role: 'region'/);
   assert.match(source, /className: 'dshr-cores', tabIndex: 0, role: 'region'/);
   assert.match(source, /className: 'dshr-scroll', tabIndex: 0, role: 'region'/);
   assert.match(source, /dialog\.showModal\(\)/);
   assert.doesNotMatch(panel, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(/i);
+});
+
+test('panes are resizable with accessible pointer and keyboard splitters', () => {
+  const splitter = section('Splitter', 'Overlay');
+  assert.match(splitter, /role: 'separator', tabIndex: 0/);
+  assert.match(splitter, /'aria-orientation': orientation/);
+  assert.match(splitter, /'aria-valuenow': Math\.round\(value\)/);
+  assert.match(splitter, /setPointerCapture/);
+  assert.match(splitter, /onDoubleClick: \(\) => onChange\(fallback\)/);
+  for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Enter']) assert.ok(splitter.includes(key), key);
+  assert.match(source, /h\(Splitter, \{ orientation: 'vertical', value: splitX, onChange: resizeX, min: 30, max: 75/);
+  assert.match(source, /h\(Splitter, \{ orientation: 'horizontal', value: splitY, onChange: resizeY, min: 12, max: 80/);
+  // Sizes survive closing and reopening the panel without touching browser storage.
+  assert.match(source, /const layout = \{ \.\.\.LAYOUT_DEFAULT \}/);
+  assert.match(rule('.dshr-split-x'), /cursor:col-resize/);
+  assert.match(rule('.dshr-split-y'), /cursor:row-resize/);
+  assert.match(rule('.dshr-split'), /touch-action:none/);
+  assert.match(panel, /\.dshr-split\{display:none\}/);
 });

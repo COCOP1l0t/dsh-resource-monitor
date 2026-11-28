@@ -63,6 +63,8 @@ export function createCollector(options = {}) {
   const interval = setting(options.sampleIntervalMs, 2_000, 200, 60_000);
   const ttl = interval - 100;
   const limit = setting(options.processLimit, 20, 1, 20);
+  // 0 disables the cold-start double scan (deterministic tests).
+  const warmupMs = setting(options.processWarmupMs, 500, 0, 2_000);
   const capacityIntervalMs = setting(options.capacityIntervalMs, 60_000, 1_000, 3_600_000);
   const capacityTimeoutMs = setting(options.capacityTimeoutMs, 2_000, 10, 10_000);
   const cleanupTimeoutMs = setting(options.cleanupTimeoutMs, 250, 10, 2_000);
@@ -299,10 +301,29 @@ export function createCollector(options = {}) {
     return aggregateFlight;
   }
 
+  // A cold process view (first open, or reopened after a pause) has no CPU baseline,
+  // so one scan alone would show every process CPU as unknown until the next poll.
+  // Take the baseline, wait briefly, then scan again so the first response is usable.
+  function warmupDelay() {
+    return new Promise(resolve => {
+      if (abort.signal.aborted) { resolve(); return; }
+      const done = () => { cancel(timer); abort.signal.removeEventListener('abort', done); resolve(); };
+      const timer = schedule(done, warmupMs);
+      abort.signal.addEventListener('abort', done, { once: true });
+    });
+  }
+
   function ensureProcesses() {
     if (processFlight) return processFlight;
     if (processCache && monotonic() - processAt < ttl) return Promise.resolve();
-    processFlight = sampleProcesses().finally(() => { processFlight = undefined; });
+    const cold = warmupMs > 0 && monotonic() - processAt > Math.max(interval * 3, 6_000);
+    processFlight = (async () => {
+      await sampleProcesses();
+      if (cold && !disposed) {
+        await warmupDelay();
+        if (!disposed) await sampleProcesses();
+      }
+    })().finally(() => { processFlight = undefined; });
     return processFlight;
   }
 

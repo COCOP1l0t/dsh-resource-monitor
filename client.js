@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
         every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'all interfaces',
         hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
         cpuAverage: 'average of {count} cores (100% = all busy)', sectionFailed: 'This section could not be collected.',
+        overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag to resize · double-click to reset',
       },
       zh: {
         title: '资源监控', open: '打开资源监控', close: '关闭资源监控', retry: '重试',
@@ -81,6 +82,7 @@ window.__ModuleLoader__.load({
         every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '全部接口合计',
         hostSummary: '{hostname} · {cores} · 已运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
         cpuAverage: '{count} 核平均（100% = 全部满载）', sectionFailed: '本项采集失败。',
+        overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动调整 · 双击恢复',
       },
     };
 
@@ -445,13 +447,13 @@ window.__ModuleLoader__.load({
 @media(pointer:coarse){.dshr-dock button{min-height:36px}}
 `;
     const PANEL_CSS = `
-.dshr-dialog{pointer-events:auto;box-sizing:border-box;width:min(1100px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 48px);padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.45;overflow:hidden}
+.dshr-dialog{pointer-events:auto;box-sizing:border-box;width:min(1100px,calc(100vw - 32px));max-width:none;height:min(820px,calc(100dvh - 48px));max-height:calc(100dvh - 48px);padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.45;overflow:hidden}
 .dshr-dialog[open]{display:flex;flex-direction:column}
 .dshr-dialog::backdrop{background:var(--dsw-alias-bg-overlay);pointer-events:auto}
 .dshr-dialog *{box-sizing:border-box}
 .dshr-dialog h1,.dshr-dialog h2,.dshr-dialog p{margin:0}
 .dshr-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:transparent;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;cursor:pointer;padding:2px 10px;min-height:26px}
-.dshr-dialog button:focus-visible,.dshr-dialog summary:focus-visible,.dshr-body:focus-visible,.dshr-scroll:focus-visible,.dshr-cores:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
+.dshr-dialog button:focus-visible,.dshr-dialog summary:focus-visible,.dshr-col:focus-visible,.dshr-pane:focus-visible,.dshr-scroll:focus-visible,.dshr-cores:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
 .dshr-muted{color:var(--dsw-alias-label-secondary)}
 .dshr-head{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dshr-dialog h1{font-size:14px;font-weight:600;flex:none}
@@ -460,9 +462,18 @@ window.__ModuleLoader__.load({
 .dshr-dialog .dshr-close{border-color:transparent;width:28px;padding:0;font-size:18px;line-height:1}
 .dshr-banner{flex:none;padding:6px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);border-inline-start:3px solid var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)}
 .dshr-banner[data-health=failed]{border-inline-start-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
-.dshr-body{overflow:auto;overscroll-behavior:contain;min-height:0;display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
-.dshr-col{min-width:0;display:flex;flex-direction:column}
-.dshr-side{border-inline-start:1px solid var(--dsw-alias-border-l1)}
+.dshr-body{flex:1;min-height:0;overflow:hidden;display:grid;grid-template-columns:minmax(0,var(--dshr-split-x,58%)) 8px minmax(0,1fr)}
+.dshr-col{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column}
+.dshr-side{display:grid;grid-template-rows:minmax(0,var(--dshr-split-y,38%)) 8px minmax(0,1fr);overflow:hidden}
+.dshr-pane{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
+.dshr-pane>.dshr-sec{border-bottom:0}
+.dshr-pane-procs{display:flex;flex-direction:column;overflow:hidden}
+.dshr-pane-procs>.dshr-procs{flex:1;min-height:0;display:flex;flex-direction:column}
+.dshr-split{position:relative;touch-action:none;outline:none;user-select:none}
+.dshr-split::before{content:"";position:absolute;background:var(--dsw-alias-border-l1);transition:background-color .15s,box-shadow .15s}
+.dshr-split-x{cursor:col-resize}.dshr-split-x::before{top:0;bottom:0;left:3.5px;width:1px}
+.dshr-split-y{cursor:row-resize}.dshr-split-y::before{left:0;right:0;top:3.5px;height:1px}
+.dshr-split:hover::before,.dshr-split:focus-visible::before,.dshr-split:active::before{background:var(--dsw-alias-label-secondary);box-shadow:0 0 0 1px var(--dsw-alias-label-secondary)}
 .dshr-sec{padding:10px 16px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);min-width:0}
 .dshr-col>.dshr-sec:last-child{border-bottom:0}
 .dshr-sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
@@ -497,26 +508,27 @@ window.__ModuleLoader__.load({
 .dshr-table th:first-child,.dshr-table td:first-child{padding-inline-start:0}
 .dshr-table th:last-child,.dshr-table td:last-child{padding-inline-end:0}
 .dshr-table .dshr-num{text-align:end}
-.dshr-procs .dshr-scroll{max-height:380px}
+.dshr-procs .dshr-scroll{flex:1;min-height:0}
 .dshr-procs .dshr-table{table-layout:fixed;min-width:360px}
 .dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:72px}.dshr-procs col.dshr-c-mem{width:88px}
 .dshr-procs td{overflow:hidden;text-overflow:ellipsis}
 .dshr-dialog .dshr-sort{border:0;padding:0;min-height:0;color:inherit;border-radius:3px}
 .dshr-sort[aria-pressed=true]{color:var(--dsw-alias-label-primary);font-weight:600}
-.dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name pct" "bar bar" "values values";align-items:center;gap:3px 12px;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshr-sec-head+.dshr-cap{border-top:0;padding-top:0}
-.dshr-cap-name{min-width:0;overflow-wrap:anywhere}
+.dshr-cap-name{grid-area:name;min-width:0;overflow-wrap:anywhere}
 .dshr-cap-name b{font-weight:600;margin-inline-end:8px}
-.dshr-cap-pct{text-align:end}
-.dshr-cap-values{color:var(--dsw-alias-label-secondary);text-align:end;white-space:nowrap}
+.dshr-cap-pct{grid-area:pct;text-align:end;white-space:nowrap}
+.dshr-cap .dshr-bar{grid-area:bar}
+.dshr-cap-values{grid-area:values;min-width:0;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .dshr-cap[data-fresh=false] .dshr-fill{background:var(--dsw-alias-state-idle-primary)}
 .dshr-foot{margin-top:6px!important;color:var(--dsw-alias-label-secondary)}
 .dshr-empty{padding:6px 0;color:var(--dsw-alias-label-secondary)}
-.dshr-notes{grid-column:1/-1;padding:8px 16px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.dshr-notes{flex:none;max-height:30%;overflow:auto;padding:8px 16px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .dshr-notes summary{cursor:pointer}
 .dshr-notes ul{margin:4px 0 0;padding-inline-start:18px;overflow-wrap:anywhere}
 @media(hover:hover){.dshr-dialog button:hover{background:var(--dsw-alias-bg-layer-2)}.dshr-table tbody tr:hover{background:var(--dsw-alias-bg-layer-1)}}
-@media(max-width:900px){.dshr-body{grid-template-columns:minmax(0,1fr)}.dshr-side{border-inline-start:0;border-top:1px solid var(--dsw-alias-border-l1)}.dshr-head{flex-wrap:wrap}}
+@media(max-width:900px){.dshr-dialog{height:auto}.dshr-body{display:block;overflow:auto}.dshr-col,.dshr-pane,.dshr-pane-procs{overflow:visible}.dshr-side{display:block;border-top:1px solid var(--dsw-alias-border-l1)}.dshr-split{display:none}.dshr-procs .dshr-scroll{max-height:380px}.dshr-head{flex-wrap:wrap}}
 @media(max-width:600px){.dshr-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.dshr-sec,.dshr-head{padding-inline:12px}.dshr-lead{flex-wrap:wrap}.dshr-lead .dshr-spark{flex-basis:100%}}
 @media(pointer:coarse){.dshr-dialog button{min-height:40px}.dshr-dialog .dshr-close{width:40px}}
 `;
@@ -553,6 +565,8 @@ window.__ModuleLoader__.load({
         const localeSubscribe = (listener) => ctx.locale.subscribe(listener);
         const localeSnapshot = () => ctx.locale.getSnapshot();
         let opener = null;
+        const LAYOUT_DEFAULT = Object.freeze({ x: 58, y: 38 });
+        const layout = { ...LAYOUT_DEFAULT };
         const dockElements = new Set();
         const dialogElements = new Set();
         ctx.effect(() => ctx.get('cordisInspect')?.register({
@@ -733,15 +747,18 @@ window.__ModuleLoader__.load({
               // Keep the last complete values visible while a refresh is loading or has failed.
               const hasCapacity = valid(item.totalBytes) && valid(item.usedBytes) && valid(item.availableBytes);
               const old = valid(item.sampledAt) && hostNow(state) - item.sampledAt > capacityInterval(state.data) * 1.5;
-              const fresh = item.status === 'ok' && !old;
-              const statusText = item.status === 'ok' ? (old ? t('capacityStale') : null)
+              // A routine 60 s refresh of a disk that already has values is silent: keep showing
+              // them as current. "Calculating" appears only before the first result.
+              const refreshing = item.status === 'loading' && hasCapacity;
+              const fresh = (item.status === 'ok' || refreshing) && !old;
+              const statusText = item.status === 'ok' || refreshing ? (old ? t('capacityStale') : null)
                 : t({ loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError');
               const details = [
                 hasCapacity && t('capacityUsed', { used: bytes(item.usedBytes, t), total: bytes(item.totalBytes, t), free: bytes(item.availableBytes, t) }),
                 statusText, item.status === 'error' && item.error,
                 !fresh && valid(item.sampledAt) && t('sampled', { time: time(item.sampledAt, locale, t) }),
               ].filter(Boolean).join(' · ');
-              // Two lines per disk: identity | percent, then bar | amounts — compact enough to sit above processes.
+              // Fixed areas (name | percent / bar / details) so no text can squeeze the name column.
               return h('div', { className: 'dshr-cap', key: item.path, 'data-fresh': fresh },
                 h('div', { className: 'dshr-cap-name', title: item.fsType }, h('b', null, label), label !== item.path && h('span', { className: 'dshr-muted dshr-mono' }, item.path)),
                 h('span', { className: 'dshr-mono dshr-cap-pct' }, hasCapacity ? percent(usage, t) : t('unavailable')),
@@ -772,6 +789,34 @@ window.__ModuleLoader__.load({
               : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noProcesses')),
             h('p', { className: 'dshr-foot' }, t('processCpuNote')));
         }
+        // Draggable divider: a vertical line resizes columns left/right, a horizontal one
+        // resizes rows up/down. Values are percentages of the containing element; arrow keys
+        // step 2% (Shift 10%), Home/End jump to the limits, double-click or Enter resets.
+        function Splitter({ orientation, value, onChange, min, max, fallback, containerRef, label }) {
+          const columns = orientation === 'vertical';
+          const dragging = React.useRef(false);
+          const limit = (next) => Math.max(min, Math.min(max, Math.round(next * 10) / 10));
+          const fromPointer = (event) => {
+            const rect = containerRef.current?.getBoundingClientRect();
+            if (!rect || !rect.width || !rect.height) return value;
+            return limit(columns ? (event.clientX - rect.left) / rect.width * 100 : (event.clientY - rect.top) / rect.height * 100);
+          };
+          return h('div', { className: `dshr-split ${columns ? 'dshr-split-x' : 'dshr-split-y'}`, role: 'separator', tabIndex: 0,
+            'aria-orientation': orientation, 'aria-label': label, 'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': Math.round(value), title: t('splitHint'),
+            onPointerDown: (event) => { if (event.button !== 0) return; dragging.current = true; event.currentTarget.setPointerCapture?.(event.pointerId); event.preventDefault(); },
+            onPointerMove: (event) => { if (dragging.current) onChange(fromPointer(event)); },
+            onPointerUp: (event) => { dragging.current = false; event.currentTarget.releasePointerCapture?.(event.pointerId); },
+            onPointerCancel: () => { dragging.current = false; },
+            onDoubleClick: () => onChange(fallback),
+            onKeyDown: (event) => {
+              const step = event.shiftKey ? 10 : 2;
+              const next = { [columns ? 'ArrowLeft' : 'ArrowUp']: value - step, [columns ? 'ArrowRight' : 'ArrowDown']: value + step, Home: min, End: max, Enter: fallback }[event.key];
+              if (next === undefined) return;
+              event.preventDefault();
+              onChange(limit(next));
+            },
+          });
+        }
         function Overlay() {
           const locale = useLocale();
           const state = useStore();
@@ -780,6 +825,12 @@ window.__ModuleLoader__.load({
           const backdropDown = React.useRef(false);
           const titleId = React.useId();
           const descriptionId = React.useId();
+          const bodyRef = React.useRef(null);
+          const sideRef = React.useRef(null);
+          const [splitX, setSplitX] = React.useState(layout.x);
+          const [splitY, setSplitY] = React.useState(layout.y);
+          const resizeX = (value) => { layout.x = value; setSplitX(value); };
+          const resizeY = (value) => { layout.y = value; setSplitY(value); };
           React.useEffect(() => {
             const element = dialogRef.current;
             dialogElements.add(element);
@@ -828,11 +879,15 @@ window.__ModuleLoader__.load({
               state.error && h('button', { type: 'button', onClick: () => store.retry() }, t('retry')),
               h('button', { type: 'button', className: 'dshr-close', ref: closeRef, 'aria-label': t('close'), title: t('close'), onClick: () => store.setOpen(false) }, h('span', { 'aria-hidden': true }, '×'))),
             notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} ${notice}` : notice),
-            state.open && h('div', { className: 'dshr-body', tabIndex: 0, role: 'region', 'aria-label': t('title') },
-              h('div', { className: 'dshr-col' }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
-              h('div', { className: 'dshr-col dshr-side' }, h(Capacities, { state, locale }), h(Processes, { state, locale })),
-              list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
-                h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`)))))));
+            state.open && h('div', { className: 'dshr-body', ref: bodyRef, style: { '--dshr-split-x': `${splitX}%` } },
+              h('div', { className: 'dshr-col', tabIndex: 0, role: 'region', 'aria-label': t('overview') }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
+              h(Splitter, { orientation: 'vertical', value: splitX, onChange: resizeX, min: 30, max: 75, fallback: LAYOUT_DEFAULT.x, containerRef: bodyRef, label: t('splitColumns') }),
+              h('div', { className: 'dshr-col dshr-side', ref: sideRef, style: { '--dshr-split-y': `${splitY}%` } },
+                h('div', { className: 'dshr-pane', tabIndex: 0, role: 'region', 'aria-label': t('capacities') }, h(Capacities, { state, locale })),
+                h(Splitter, { orientation: 'horizontal', value: splitY, onChange: resizeY, min: 12, max: 80, fallback: LAYOUT_DEFAULT.y, containerRef: sideRef, label: t('splitRows') }),
+                h('div', { className: 'dshr-pane dshr-pane-procs' }, h(Processes, { state, locale })))),
+            state.open && list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
+              h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`))))));
         }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'resource-monitor-strip', order: -10,

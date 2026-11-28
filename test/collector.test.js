@@ -74,7 +74,7 @@ function fixture() {
   };
   const os = { loadavg: () => [1, 2, 3], platform: () => 'linux', hostname: () => 'fixture',
     uptime: () => 1000, endianness: () => 'LE' };
-  return { fs, os, files, reads, dirs, now: () => 1_700_000_000_000 + time,
+  return { fs, os, files, reads, dirs, processWarmupMs: 0, now: () => 1_700_000_000_000 + time,
     monotonic: () => time, advance: ms => { time += ms; } };
 }
 
@@ -608,4 +608,25 @@ test('disposal aborts an in-flight local read and remains idempotent', async () 
   await first;
   await rejection;
   assert.equal(signal.aborted, true);
+});
+
+test('cold process view scans twice so the first detail response already has process CPU', async t => {
+  const f = fixture();
+  const runtime = fakeRuntime();
+  let ticks = 100;
+  f.files.set('/proc/1/stat', () => procLine(1, { ticks: (ticks += 50) }));
+  f.dirs.set('/proc', ['1']);
+  const timers = [];
+  const collector = createCollector({ ...f, fork: runtime.fork, processWarmupMs: 500,
+    setTimeout(callback, delay) { timers.push(delay); f.advance(delay); queueMicrotask(callback); return timers.length; },
+    clearTimeout() {} });
+  t.after(() => collector.dispose());
+  f.files.set('/proc/self/mountinfo', '');
+  const first = await collector.snapshot({ detail: true });
+  assert.ok(timers.includes(500), 'cold start waited for the warmup interval');
+  assert.equal(typeof first.processes.items[0].cpuPercent, 'number');
+  timers.length = 0;
+  f.advance(2_000);
+  await collector.snapshot({ detail: true });
+  assert.equal(timers.includes(500), false, 'warm view does not wait again');
 });
