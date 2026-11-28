@@ -405,14 +405,13 @@ window.__ModuleLoader__.load({
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
-.dshr-pill{display:grid;grid-template-columns:auto 40px 42px auto;align-items:center;column-gap:8px;row-gap:2px;padding:2px 10px;white-space:nowrap;text-align:start}
-.dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}.dshr-pm-total{grid-column:4}
+.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:2px;padding:2px 10px;white-space:nowrap;text-align:start}
+.dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}
 .dshr-pill b{font-weight:500;color:var(--dsw-alias-label-primary)}
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
-.dshr-pill .dshr-dot{grid-column:5;grid-row:1 / 3}
-.dshr-pm-total{color:var(--dsw-alias-label-secondary)}
+.dshr-pill .dshr-dot{grid-column:4;grid-row:1 / 3}
 .dshr-dock .dshr-retry{padding:2px 8px}
-.dshr-mini{width:40px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
+.dshr-mini{width:48px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
 .dshr-mini>i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
 .dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 [data-tone=normal]>i,.dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
@@ -424,7 +423,6 @@ window.__ModuleLoader__.load({
 .dshr-dot[data-health=failed]{background:var(--dsw-alias-state-error-primary)}
 .dshr-dock button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
 @media(hover:hover){.dshr-dock button:hover{background:var(--dsw-alias-bg-layer-2)}}
-@media(max-width:1100px){.dshr-pm-total{display:none}}
 @media(pointer:coarse){.dshr-dock button{min-height:36px}}
 `;
     const PANEL_CSS = `
@@ -480,18 +478,18 @@ window.__ModuleLoader__.load({
 .dshr-table th:first-child,.dshr-table td:first-child{padding-inline-start:0}
 .dshr-table th:last-child,.dshr-table td:last-child{padding-inline-end:0}
 .dshr-table .dshr-num{text-align:end}
-.dshr-procs .dshr-scroll{max-height:470px}
+.dshr-procs .dshr-scroll{max-height:380px}
 .dshr-procs .dshr-table{table-layout:fixed;min-width:360px}
 .dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:72px}.dshr-procs col.dshr-c-mem{width:88px}
 .dshr-procs td{overflow:hidden;text-overflow:ellipsis}
 .dshr-dialog .dshr-sort{border:0;padding:0;min-height:0;color:inherit;border-radius:3px}
 .dshr-sort[aria-pressed=true]{color:var(--dsw-alias-label-primary);font-weight:600}
-.dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;padding:5px 0;border-top:1px solid var(--dsw-alias-border-l1)}
 .dshr-sec-head+.dshr-cap{border-top:0;padding-top:0}
 .dshr-cap-name{min-width:0;overflow-wrap:anywhere}
 .dshr-cap-name b{font-weight:600;margin-inline-end:8px}
-.dshr-cap .dshr-bar{grid-column:1/-1}
-.dshr-cap-values{grid-column:1/-1;color:var(--dsw-alias-label-secondary)}
+.dshr-cap-pct{text-align:end}
+.dshr-cap-values{color:var(--dsw-alias-label-secondary);text-align:end;white-space:nowrap}
 .dshr-cap[data-fresh=false] .dshr-fill{background:var(--dsw-alias-state-idle-primary)}
 .dshr-foot{margin-top:6px!important;color:var(--dsw-alias-label-secondary)}
 .dshr-empty{padding:6px 0;color:var(--dsw-alias-label-secondary)}
@@ -622,23 +620,24 @@ window.__ModuleLoader__.load({
           const fresh = (section) => status !== 'stale' && !sectionFailed(data, section);
           const cpuValue = data?.cpu?.percent;
           const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
-          // Aligned columns: label | bar | percent (right-aligned) | amount. The box stays narrow
-          // so the Session title keeps its space. Disk I/O lives only in the panel.
-          const row = (key, level, amount) => [
+          // Two symmetric rows: label | bar | right-aligned percent. Exact memory sizes live in the
+          // panel and the tooltip, so the box stays small beside the Session title.
+          const row = (key, level) => [
             h('span', { className: 'dshr-pm-label', key: `${key}-label` }, t(key)),
             h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': fresh(key) ? usageTone(level) : 'unknown', 'aria-hidden': true },
               valid(level) && h('i', { style: { width: `${clamp(level)}%` } })),
             h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !fresh(key) }, percent(level, t)),
-            h('span', { className: 'dshr-mono dshr-pm-total', key: `${key}-amount` }, amount ?? ''),
           ];
+          const tooltip = state.dialogError ? t('errorDialog')
+            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`].join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
             h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
-              h('button', { type: 'button', className: 'dshr-pill', title: state.dialogError ? t('errorDialog') : `${t('open')} · ${t(status)}`,
+              h('button', { type: 'button', className: 'dshr-pill', title: tooltip,
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
               },
               row('cpu', cpuValue),
-              row('memory', memoryValue, memoryAmount(data?.memory, t)),
+              row('memory', memoryValue),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
@@ -723,9 +722,10 @@ window.__ModuleLoader__.load({
                 statusText, item.status === 'error' && item.error,
                 !fresh && valid(item.sampledAt) && t('sampled', { time: time(item.sampledAt, locale, t) }),
               ].filter(Boolean).join(' · ');
+              // Two lines per disk: identity | percent, then bar | amounts — compact enough to sit above processes.
               return h('div', { className: 'dshr-cap', key: item.path, 'data-fresh': fresh },
                 h('div', { className: 'dshr-cap-name', title: item.fsType }, h('b', null, label), label !== item.path && h('span', { className: 'dshr-muted dshr-mono' }, item.path)),
-                h('span', { className: 'dshr-mono' }, hasCapacity ? percent(usage, t) : t('unavailable')),
+                h('span', { className: 'dshr-mono dshr-cap-pct' }, hasCapacity ? percent(usage, t) : t('unavailable')),
                 h(Bar, { value: hasCapacity ? usage : null, label, fresh }),
                 h('div', { className: 'dshr-cap-values dshr-mono' }, details || t('unavailable')));
             }) : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noCapacities')),
@@ -811,7 +811,7 @@ window.__ModuleLoader__.load({
             notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} ${notice}` : notice),
             state.open && h('div', { className: 'dshr-body', tabIndex: 0, role: 'region', 'aria-label': t('title') },
               h('div', { className: 'dshr-col' }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
-              h('div', { className: 'dshr-col dshr-side' }, h(Processes, { state, locale }), h(Capacities, { state, locale })),
+              h('div', { className: 'dshr-col dshr-side' }, h(Capacities, { state, locale }), h(Processes, { state, locale })),
               list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
                 h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`)))))));
         }

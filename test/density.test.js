@@ -62,6 +62,9 @@ test('every metric survives the redesign', () => {
 });
 
 test('capacity keeps last complete values during refresh and shows full paths without truncation', () => {
+  // Storage sits at the top of the side column so it is visible without scrolling.
+  assert.match(source, /className: 'dshr-col dshr-side' \}, h\(Capacities, \{ state, locale \}\), h\(Processes, \{ state, locale \}\)\)/);
+  assert.match(rule('.dshr-cap'), /grid-template-columns:minmax\(0,1fr\) auto/);
   const capacity = section('Capacities', 'Processes');
   assert.match(capacity, /const hasCapacity = valid\(item\.totalBytes\)/);
   assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);

@@ -31,19 +31,20 @@ test('utilization colors reflect explicit thresholds and never imply unknown is 
   assert.equal(usageTone(90), 'critical');
 });
 
-test('header box shows only CPU and memory as two narrow, column-aligned rows', () => {
+test('header box shows only CPU and memory as two symmetric percentage rows', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /row\('cpu', cpuValue\)/);
-  assert.match(dock, /row\('memory', memoryValue, memoryAmount\(data\?\.memory, t\)\)/);
-  assert.doesNotMatch(dock, /network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
-  // label | bar | right-aligned percent | amount; fixed columns keep rows aligned when the amount hides.
-  assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 40px 42px auto;/);
-  assert.match(dockCss, /\.dshr-pm-label\{grid-column:1\}\.dshr-pill \.dshr-mini\{grid-column:2\}\.dshr-pm-pct\{grid-column:3;text-align:end\}\.dshr-pm-total\{grid-column:4\}/);
+  assert.match(dock, /row\('cpu', cpuValue\),\s*row\('memory', memoryValue\),/);
+  assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
+  // Exact memory sizes are available on hover, not printed in the box.
+  assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(data\?\.memory, t\)\}`/);
+  // label | bar | right-aligned percent.
+  assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 48px 42px;/);
+  assert.match(dockCss, /\.dshr-pm-label\{grid-column:1\}\.dshr-pill \.dshr-mini\{grid-column:2\}\.dshr-pm-pct\{grid-column:3;text-align:end\}/);
   assert.match(dockCss, /\.dshr-mini>i\{[^}]*state-idle-primary/);
   // A live box shows no status dot; only abnormal states add one.
   assert.match(dock, /status !== 'live' && h\('span', \{ className: 'dshr-dot'/);
   assert.match(dockCss, /min-height:24px/);
-  assert.doesNotMatch(dockCss, /position:fixed|position:absolute/);
+  assert.doesNotMatch(dockCss, /position:fixed|position:absolute|dshr-pm-total/);
 });
 
 test('panel labels total CPU as the average of all cores', () => {
@@ -55,6 +56,4 @@ test('colour encodes data only: tone fills, never coloured value text', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
-  // Narrow windows drop the detail column instead of squeezing the Session title.
-  assert.match(dockCss, /@media\(max-width:1100px\)\{\.dshr-pm-total\{display:none\}\}/);
 });
