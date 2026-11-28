@@ -8,7 +8,7 @@ const manifest = JSON.parse(await text('package.json'));
 
 test('package declares the complete private DSH monitor bundle', async () => {
   assert.equal(manifest.name, '@caminowang/dsh-resource-monitor');
-  assert.equal(manifest.version, '0.1.0');
+  assert.equal(manifest.version, '0.1.1');
   assert.equal(manifest.private, true);
   assert.equal(manifest.type, 'module');
   assert.equal(manifest.engines.dsh, '0.2.2-rc.5');

@@ -35,12 +35,15 @@ window.__ModuleLoader__.load({
         noCapacities: 'No capacity data available.', capacityFree: '{value} available',
         capacityStale: 'Older capacity sample', mountScope: 'Mount-reported capacity; quota semantics depend on the driver.',
         'capacity.system': 'System', 'capacity.data': 'Data', 'capacity.ceph': 'Ceph',
-        processCount: 'Top {count} of {total}', processCpuNote: 'Process CPU: 100% = one logical core; values may exceed 100%.',
-        sort: 'Sort processes', sortCpu: 'CPU usage', sortMemory: 'Memory (RSS)', pid: 'PID', user: 'User', name: 'Process', rss: 'Memory · RSS',
+        processCount: 'Top {count} of {total}', processCpuNote: 'Process CPU: 100% = one logical core.',
+        sort: 'Sort processes', sortCpu: 'CPU usage', sortMemory: 'Memory (RSS)', pid: 'PID', user: 'User', name: 'Process', rss: 'RSS',
         noProcesses: 'No process data available.', detailLoading: 'Loading detail…', updating: 'Updating…',
         notes: 'Collection notes ({count})', sampler: 'Sampler {value}', processSampler: 'Processes {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/s', milliseconds: '{value} ms',
+        every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'all interfaces',
+        hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
+        cpuAverage: 'average of {count} cores (100% = all busy)', sectionFailed: 'This section could not be collected.',
       },
       zh: {
         title: '资源监控', open: '打开资源监控', close: '关闭资源监控', retry: '重试',
@@ -69,12 +72,15 @@ window.__ModuleLoader__.load({
         noCapacities: '暂无容量数据。', capacityFree: '可用 {value}',
         capacityStale: '较早的容量采样', mountScope: '挂载返回的容量；配额口径取决于驱动。',
         'capacity.system': '系统盘', 'capacity.data': '数据盘', 'capacity.ceph': 'Ceph',
-        processCount: '前 {count} / 共 {total} 个', processCpuNote: '进程 CPU：100% 等于一个逻辑核，可超过 100%。',
-        sort: '进程排序', sortCpu: 'CPU 占用', sortMemory: '内存（RSS）', pid: 'PID', user: '用户', name: '进程', rss: '内存 · RSS',
+        processCount: '前 {count} / 共 {total} 个', processCpuNote: '进程 CPU：100% = 一个逻辑核。',
+        sort: '进程排序', sortCpu: 'CPU 占用', sortMemory: '内存（RSS）', pid: 'PID', user: '用户', name: '进程', rss: '内存',
         noProcesses: '暂无进程数据。', detailLoading: '加载详情中…', updating: '更新中…',
         notes: '采集说明（{count}）', sampler: '采样耗时 {value}', processSampler: '进程采样 {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/秒', milliseconds: '{value} 毫秒',
+        every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '全部接口合计',
+        hostSummary: '{hostname} · {cores} · 已运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
+        cpuAverage: '{count} 核平均（100% = 全部满载）', sectionFailed: '本项采集失败。',
       },
     };
 
@@ -97,6 +103,23 @@ window.__ModuleLoader__.load({
       const scaled = value / 1024 ** safeIndex;
       return `${scaled.toFixed(safeIndex === 0 || scaled >= 100 ? 0 : 1)} ${t(`unit.${units[safeIndex]}`)}`;
     }
+    // Used and total share the total's unit so the pair reads at a glance: "32.8 / 62.3 GiB".
+    function memoryAmount(memory, t) {
+      const used = memory?.usedBytes;
+      const total = memory?.totalBytes;
+      if (!valid(total) || total <= 0) return t('usedOf', { used: bytes(used, t), total: bytes(total, t) });
+      const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+      const index = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(total) / Math.log(1024))));
+      const digits = index === 0 ? 0 : 1;
+      return `${valid(used) ? (used / 1024 ** index).toFixed(digits) : t('unavailable')} / ${(total / 1024 ** index).toFixed(digits)} ${t(`unit.${units[index]}`)}`;
+    }
+    function memorySummary(memory, t) {
+      return `${memoryAmount(memory, t)} · ${percent(ratio(memory?.usedBytes, memory?.totalBytes), t)}`;
+    }
+    const usageTone = (value) => !valid(value) ? 'unknown' : value >= 90 ? 'critical' : value >= 80 ? 'elevated' : 'normal';
+    // Total CPU is the average over every logical core (0–100%).
+    const coreCount = (data) => valid(data?.host?.cpuCount) && data.host.cpuCount > 0 ? data.host.cpuCount
+      : list(data?.cpu?.cores).length || null;
     const rate = (value, t) => valid(value) ? t('perSecond', { value: bytes(value, t) }) : t('unavailable');
     const ms = (value, t) => valid(value) ? t('milliseconds', { value: number(value) }) : t('unavailable');
     function time(value, locale, t) {
@@ -377,109 +400,114 @@ window.__ModuleLoader__.load({
       return store;
     }
 
+    // Visual rules: neutral text (label-primary/secondary) only; colour is reserved for data
+    // marks (meters, sparklines, status dots). Load tone: <80 success, 80-90 warn, >=90 error.
     const DOCK_CSS = `
-.dshr-dock{display:flex;align-items:center;gap:4px;width:100%;min-width:0;color:var(--dsw-alias-label-secondary);font:inherit;font-size:11px}
-.dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:transparent;border:0;border-radius:7px}
-.dshr-dock-open{display:flex;flex:1;align-items:center;flex-wrap:wrap;gap:6px 14px;min-width:0;padding:6px 8px;text-align:start}
-.dshr-dock-metric{display:inline-flex;align-items:baseline;gap:5px;white-space:nowrap}
-.dshr-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-variant-numeric:tabular-nums}
-.dshr-dock strong{font-weight:500;color:var(--dsw-alias-label-primary)}
-.dshr-dock-state{display:inline-flex;align-items:center;gap:5px;margin-inline-start:auto;white-space:nowrap}
-.dshr-dot{display:inline-block;flex:none;width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
+.dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
+.dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
+.dshr-pill{display:grid;grid-template-columns:auto 40px 42px auto;align-items:center;column-gap:8px;row-gap:2px;padding:2px 10px;white-space:nowrap;text-align:start}
+.dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}.dshr-pm-total{grid-column:4}
+.dshr-pill b{font-weight:500;color:var(--dsw-alias-label-primary)}
+.dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
+.dshr-pill .dshr-dot{grid-column:5;grid-row:1 / 3}
+.dshr-pm-total{color:var(--dsw-alias-label-secondary)}
+.dshr-dock .dshr-retry{padding:2px 8px}
+.dshr-mini{width:40px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
+.dshr-mini>i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
+.dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
+[data-tone=normal]>i,.dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
+[data-tone=elevated]>i,.dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
+[data-tone=critical]>i,.dshr-fill[data-tone=critical]{background:var(--dsw-alias-state-error-primary)}
+.dshr-dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
 .dshr-dot[data-health=live]{background:var(--dsw-alias-state-success-primary)}
 .dshr-dot[data-health=stale],.dshr-dot[data-health=partial]{background:var(--dsw-alias-state-warn-primary)}
 .dshr-dot[data-health=failed]{background:var(--dsw-alias-state-error-primary)}
-.dshr-dock[data-health=stale] strong{color:var(--dsw-alias-label-secondary)}
-.dshr-dock .dshr-section-stale{color:var(--dsw-alias-state-warn-primary);font-size:10px;margin:0!important}
-.dshr-dock-retry{padding:6px 8px;flex:none}
-.dshr-dock button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+.dshr-dock button:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
 @media(hover:hover){.dshr-dock button:hover{background:var(--dsw-alias-bg-layer-2)}}
-@media(max-width:480px){.dshr-dock-open{gap:6px 10px}.dshr-dock-state{margin-inline-start:0}}
+@media(max-width:1100px){.dshr-pm-total{display:none}}
+@media(pointer:coarse){.dshr-dock button{min-height:36px}}
 `;
     const PANEL_CSS = `
-.dshr-dialog{pointer-events:auto;box-sizing:border-box;width:min(1120px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 32px);padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:16px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.5;overflow:hidden}
+.dshr-dialog{pointer-events:auto;box-sizing:border-box;width:min(1100px,calc(100vw - 32px));max-width:none;max-height:calc(100dvh - 48px);padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.45;overflow:hidden}
 .dshr-dialog[open]{display:flex;flex-direction:column}
 .dshr-dialog::backdrop{background:var(--dsw-alias-bg-overlay);pointer-events:auto}
 .dshr-dialog *{box-sizing:border-box}
 .dshr-dialog h1,.dshr-dialog h2,.dshr-dialog p{margin:0}
-.dshr-dialog h1{font-size:17px;font-weight:600;letter-spacing:-.02em}
-.dshr-dialog h2{font-size:12px;font-weight:600;letter-spacing:.025em}
-.dshr-dialog button,.dshr-dialog select{font:inherit;color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:7px;cursor:pointer;padding:6px 10px;min-height:32px}
-.dshr-dialog button:focus-visible,.dshr-dialog select:focus-visible,.dshr-dialog summary:focus-visible,.dshr-scroll:focus-visible,.dshr-cores:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.dshr-dialog select option{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary)}
-.dshr-head{flex:none;padding:18px 22px 14px;border-bottom:1px solid var(--dsw-alias-border-l1)}
-.dshr-head-row,.dshr-section-head,.dshr-meta,.dshr-stat-row,.dshr-footer{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.dshr-head-row{align-items:flex-start;gap:16px}
-.dshr-actions{display:flex;align-items:center;gap:8px;flex:none}
-.dshr-dialog .dshr-close{display:grid;place-items:center;padding:6px;width:32px;background:transparent;font-size:20px;line-height:1}
-.dshr-host{margin-top:4px!important;overflow-wrap:anywhere}
+.dshr-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:transparent;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;cursor:pointer;padding:2px 10px;min-height:26px}
+.dshr-dialog button:focus-visible,.dshr-dialog summary:focus-visible,.dshr-body:focus-visible,.dshr-scroll:focus-visible,.dshr-cores:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
 .dshr-muted{color:var(--dsw-alias-label-secondary)}
-.dshr-meta{flex-wrap:wrap;justify-content:flex-start;font-size:11px;margin-top:10px;gap:4px 16px}
-.dshr-badge{display:inline-flex;align-items:center;gap:6px;font-size:11px;white-space:nowrap}
-.dshr-banner{margin-top:10px!important;color:var(--dsw-alias-state-warn-primary);font-size:12px}
-.dshr-banner[data-health=failed]{color:var(--dsw-alias-state-error-primary)}
-.dshr-body{overflow:auto;overscroll-behavior:contain;min-height:0;padding:16px 20px 20px;display:grid;gap:12px}
-.dshr-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
-.dshr-card{min-width:0;border:1px solid var(--dsw-alias-border-l1);border-radius:11px;padding:14px;background:var(--dsw-alias-bg-layer-1)}
-.dshr-section-head{margin-bottom:10px;min-height:20px}
-.dshr-hero-row{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
-.dshr-hero{font-size:28px;line-height:1.25;letter-spacing:-.04em;font-weight:500}
-.dshr-primary{color:var(--dsw-alias-brand-primary)}
-.dshr-secondary{color:var(--dsw-alias-state-success-primary)}
-.dshr-spark{display:block;width:100%;height:48px;margin:6px 0;color:var(--dsw-alias-brand-primary)}
-.dshr-spark-line{fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
+.dshr-head{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dshr-dialog h1{font-size:14px;font-weight:600;flex:none}
+.dshr-host{flex:1;min-width:0;overflow-wrap:anywhere;color:var(--dsw-alias-label-secondary)}
+.dshr-status{display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.dshr-dialog .dshr-close{border-color:transparent;width:28px;padding:0;font-size:18px;line-height:1}
+.dshr-banner{flex:none;padding:6px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);border-inline-start:3px solid var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)}
+.dshr-banner[data-health=failed]{border-inline-start-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
+.dshr-body{overflow:auto;overscroll-behavior:contain;min-height:0;display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr)}
+.dshr-col{min-width:0;display:flex;flex-direction:column}
+.dshr-side{border-inline-start:1px solid var(--dsw-alias-border-l1)}
+.dshr-sec{padding:10px 16px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);min-width:0}
+.dshr-col>.dshr-sec:last-child{border-bottom:0}
+.dshr-sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:6px}
+.dshr-dialog h2{font-size:12px;font-weight:600}
+.dshr-sec-aside{color:var(--dsw-alias-label-secondary);text-align:end;min-width:0}
+.dshr-flag{margin-bottom:6px!important;color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 55%,var(--dsw-alias-label-primary))}
+.dshr-lead{display:flex;align-items:center;gap:12px;min-width:0}
+.dshr-big{font-size:20px;line-height:24px;font-weight:600;flex:none;min-width:64px}
+.dshr-cpu-meaning{flex:none}
+.dshr-big[data-tone=unknown]{color:var(--dsw-alias-label-secondary)}
+.dshr-lead .dshr-spark,.dshr-lead .dshr-bar{flex:1;min-width:60px}
+.dshr-spark{display:block;height:32px;color:var(--dsw-alias-state-success-primary)}
+.dshr-spark-line{fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.dshr-spark-line.dshr-s2{stroke:var(--dsw-alias-label-secondary);stroke-dasharray:3 3}
 .dshr-spark-base{stroke:var(--dsw-alias-border-l1);stroke-width:1;vector-effect:non-scaling-stroke}
-.dshr-stat-row{font-size:11px;flex-wrap:wrap;justify-content:flex-start;gap:5px 18px;margin-top:8px}
-.dshr-stat{display:flex;align-items:baseline;justify-content:space-between;gap:10px;min-width:0}
-.dshr-stat-row .dshr-stat{gap:6px}
-.dshr-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px;margin-top:12px}
-.dshr-meter{height:4px;border-radius:3px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;margin-top:6px}
-.dshr-meter-fill{height:100%;background:var(--dsw-alias-brand-primary);border-radius:inherit}
-.dshr-meter-fill[data-high=true]{background:var(--dsw-alias-state-warn-primary)}
-.dshr-cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(67px,1fr));gap:9px 12px;max-height:116px;overflow:auto;padding:2px;margin-top:12px}
-.dshr-core{font-size:10px;min-width:0}
-.dshr-core-head{display:flex;justify-content:space-between;gap:4px}
-.dshr-core .dshr-meter{height:3px;margin-top:4px}
-.dshr-rate-pair{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
-.dshr-rate-value{font-size:21px;line-height:1.4;letter-spacing:-.035em;white-space:nowrap}
-.dshr-note{font-size:10px;line-height:1.5;margin-top:9px!important;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
-.dshr-scroll{overflow:auto;max-height:150px;overscroll-behavior:contain;border-top:1px solid var(--dsw-alias-border-l1);margin-top:12px}
-.dshr-table{width:100%;border-collapse:collapse;font-size:10px;white-space:nowrap}
-.dshr-table th{text-align:start;color:var(--dsw-alias-label-secondary);font-weight:500;background:var(--dsw-alias-bg-layer-1);position:sticky;top:0;z-index:1}
-.dshr-table th,.dshr-table td{padding:7px 8px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.dshr-bar{height:6px;border-radius:3px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+.dshr-fill{height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
+.dshr-kvs{display:flex;flex-wrap:wrap;gap:2px 16px;margin-top:6px}
+.dshr-kv{display:inline-flex;align-items:baseline;gap:6px;white-space:nowrap}
+.dshr-kv>span:first-child{color:var(--dsw-alias-label-secondary)}
+.dshr-sw{display:inline-block;width:12px;height:0;border-top:2px solid var(--dsw-alias-state-success-primary);vertical-align:middle;margin-inline-end:4px}
+.dshr-sw.dshr-s2{border-top-style:dashed;border-top-color:var(--dsw-alias-label-secondary)}
+.dshr-rates{display:grid;gap:2px;flex:none;min-width:150px}
+.dshr-cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:3px 14px;margin-top:8px;max-height:140px;overflow:auto;overscroll-behavior:contain}
+.dshr-core{display:grid;grid-template-columns:18px minmax(0,1fr) 44px;align-items:center;gap:6px;font-size:11px;line-height:14px}
+.dshr-core .dshr-bar{height:4px}
+.dshr-core>span:last-child{text-align:end}
+.dshr-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;margin-top:8px}
+.dshr-table{width:100%;border-collapse:collapse;white-space:nowrap}
+.dshr-table th{text-align:start;font-weight:400;color:var(--dsw-alias-label-secondary);padding:3px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);position:sticky;top:0;z-index:1}
+.dshr-table td{padding:3px 8px;line-height:16px}
 .dshr-table th:first-child,.dshr-table td:first-child{padding-inline-start:0}
 .dshr-table th:last-child,.dshr-table td:last-child{padding-inline-end:0}
-.dshr-table tbody tr:last-child td{border-bottom:0}
-.dshr-table .dshr-numeric{text-align:end}
-.dshr-capacity-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
-.dshr-capacity{min-width:0;padding:11px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base)}
-.dshr-capacity-title{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-.dshr-capacity .dshr-meter{height:5px;margin:8px 0}
-.dshr-path{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;margin-top:3px}
-.dshr-capacity-stat{font-size:11px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.dshr-section-stale{color:var(--dsw-alias-state-warn-primary);font-size:10px;margin-bottom:6px!important}
-.dshr-capacity-error{color:var(--dsw-alias-state-warn-primary);overflow-wrap:anywhere;font-size:10px;margin-top:5px!important}
-.dshr-processes .dshr-scroll{max-height:340px;margin-top:8px}
-.dshr-processes .dshr-table{font-size:11px}
-.dshr-processes .dshr-table th,.dshr-processes .dshr-table td{padding-top:8px;padding-bottom:8px}
-.dshr-dialog .dshr-sort-button{border:0;background:transparent;padding:0;min-height:24px;color:inherit;font-weight:500;border-radius:3px}
-.dshr-process-name{max-width:280px;overflow:hidden;text-overflow:ellipsis}
-.dshr-user{max-width:140px;overflow:hidden;text-overflow:ellipsis}
-.dshr-empty{padding:16px 0;font-size:12px;color:var(--dsw-alias-label-secondary)}
-.dshr-details{font-size:11px;color:var(--dsw-alias-label-secondary)}
-.dshr-details summary{cursor:pointer;padding:4px 0}
-.dshr-details ul{margin:8px 0 0;padding-inline-start:18px;overflow-wrap:anywhere}
-.dshr-footer{border-top:1px solid var(--dsw-alias-border-l1);padding:9px 22px;flex-wrap:wrap;flex:none;font-size:10px;color:var(--dsw-alias-label-secondary)}
-@media(hover:hover){.dshr-dialog button:hover{background:var(--dsw-alias-bg-layer-2)}.dshr-table tbody tr:hover{background:var(--dsw-alias-bg-layer-2)}}
-@media(max-width:720px){.dshr-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px);border-radius:12px}.dshr-head{padding:14px}.dshr-body{padding:12px}.dshr-grid{grid-template-columns:minmax(0,1fr)}.dshr-actions{gap:5px}.dshr-head-row{gap:8px}.dshr-actions .dshr-badge{display:none}.dshr-process-name{max-width:180px}.dshr-footer{padding:9px 14px}}
-@media(max-width:380px){.dshr-rate-value{font-size:17px;white-space:normal;overflow-wrap:anywhere}.dshr-capacity-grid{grid-template-columns:minmax(0,1fr)}}
-@media(pointer:coarse){.dshr-dialog button,.dshr-dialog select{min-height:40px}.dshr-dialog select{font-size:16px}.dshr-dialog .dshr-close{width:40px}.dshr-dock-open{min-height:36px}}
+.dshr-table .dshr-num{text-align:end}
+.dshr-procs .dshr-scroll{max-height:470px}
+.dshr-procs .dshr-table{table-layout:fixed;min-width:360px}
+.dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:72px}.dshr-procs col.dshr-c-mem{width:88px}
+.dshr-procs td{overflow:hidden;text-overflow:ellipsis}
+.dshr-dialog .dshr-sort{border:0;padding:0;min-height:0;color:inherit;border-radius:3px}
+.dshr-sort[aria-pressed=true]{color:var(--dsw-alias-label-primary);font-weight:600}
+.dshr-cap{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 12px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l1)}
+.dshr-sec-head+.dshr-cap{border-top:0;padding-top:0}
+.dshr-cap-name{min-width:0;overflow-wrap:anywhere}
+.dshr-cap-name b{font-weight:600;margin-inline-end:8px}
+.dshr-cap .dshr-bar{grid-column:1/-1}
+.dshr-cap-values{grid-column:1/-1;color:var(--dsw-alias-label-secondary)}
+.dshr-cap[data-fresh=false] .dshr-fill{background:var(--dsw-alias-state-idle-primary)}
+.dshr-foot{margin-top:6px!important;color:var(--dsw-alias-label-secondary)}
+.dshr-empty{padding:6px 0;color:var(--dsw-alias-label-secondary)}
+.dshr-notes{grid-column:1/-1;padding:8px 16px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
+.dshr-notes summary{cursor:pointer}
+.dshr-notes ul{margin:4px 0 0;padding-inline-start:18px;overflow-wrap:anywhere}
+@media(hover:hover){.dshr-dialog button:hover{background:var(--dsw-alias-bg-layer-2)}.dshr-table tbody tr:hover{background:var(--dsw-alias-bg-layer-1)}}
+@media(max-width:900px){.dshr-body{grid-template-columns:minmax(0,1fr)}.dshr-side{border-inline-start:0;border-top:1px solid var(--dsw-alias-border-l1)}.dshr-head{flex-wrap:wrap}}
+@media(max-width:600px){.dshr-dialog{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}.dshr-sec,.dshr-head{padding-inline:12px}.dshr-lead{flex-wrap:wrap}.dshr-lead .dshr-spark{flex-basis:100%}}
+@media(pointer:coarse){.dshr-dialog button{min-height:40px}.dshr-dialog .dshr-close{width:40px}}
 `;
 
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -554,16 +582,11 @@ window.__ModuleLoader__.load({
           return React.useSyncExternalStore(localeSubscribe, localeSnapshot, localeSnapshot).active;
         }
         function useStore() { return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot); }
-        function Badge({ state }) {
-          const status = health(state);
-          return h('span', { className: 'dshr-badge', role: 'status' },
-            h('span', { className: 'dshr-dot', 'data-health': status, 'aria-hidden': true }), t(status));
-        }
-        function Meter({ value, label }) {
+        function Bar({ value, label, fresh = true }) {
           const known = valid(value);
-          return h('div', { className: 'dshr-meter', role: known ? 'meter' : 'img', 'aria-label': `${label}: ${percent(value, t)}`,
+          return h('div', { className: 'dshr-bar', role: known ? 'meter' : 'img', 'aria-label': `${label}: ${percent(value, t)}`,
             ...(known ? { 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': clamp(value) } : {}),
-          }, known && h('div', { className: 'dshr-meter-fill', 'data-high': value >= 90, style: { width: `${clamp(value)}%` } }));
+          }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? usageTone(value) : 'unknown', style: { width: `${clamp(value)}%` } }));
         }
         function Spark({ state, series, label, ceiling }) {
           const endAt = hostNow(state);
@@ -571,15 +594,18 @@ window.__ModuleLoader__.load({
           return h('svg', { className: 'dshr-spark', viewBox: '0 0 280 46', preserveAspectRatio: 'none', role: 'img',
             'aria-label': t('history', { label, count: state.history.filter((point) => point.at > endAt - HISTORY_MS).length }),
           }, h('path', { className: 'dshr-spark-base', d: 'M0,43H280', fill: 'none' }),
-          series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-secondary' : ''}`, d: sparkPath(state.history, key, maximum, endAt, interval(state.data)) })));
+          series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-s2' : ''}`, d: sparkPath(state.history, key, maximum, endAt, interval(state.data)) })));
         }
-        function Stat({ label, value }) {
-          return h('div', { className: 'dshr-stat' }, h('span', { className: 'dshr-muted' }, label), h('span', { className: 'dshr-mono' }, value));
+        // swatch: undefined = none, 0 = primary series (solid), 1 = secondary series (dashed).
+        function Kv({ label, value, swatch }) {
+          return h('span', { className: 'dshr-kv' },
+            h('span', null, swatch !== undefined && h('i', { className: `dshr-sw${swatch ? ' dshr-s2' : ''}`, 'aria-hidden': true }), label),
+            h('span', { className: 'dshr-mono' }, value));
         }
-        function Card({ title, aside, className = '', stale = false, partial = false, children }) {
-          return h('section', { className: `dshr-card ${className}`, 'aria-label': title },
-            h('div', { className: 'dshr-section-head' }, h('h2', null, title), aside),
-            (stale || partial) && h('p', { className: 'dshr-section-stale', role: 'status' }, t(stale ? 'statusStale' : 'statusPartial')), children);
+        function Section({ title, aside, asideTitle, stale = false, partial = false, className = '', children }) {
+          return h('section', { className: `dshr-sec ${className}`, 'aria-label': title },
+            h('div', { className: 'dshr-sec-head' }, h('h2', null, title), aside && h('span', { className: 'dshr-sec-aside', title: asideTitle }, aside)),
+            (stale || partial) && h('p', { className: 'dshr-flag', role: 'status' }, t(stale ? 'sectionFailed' : 'statusPartial')), children);
         }
         function Dock() {
           useLocale();
@@ -593,112 +619,139 @@ window.__ModuleLoader__.load({
           }, []);
           const data = state.data;
           const status = health(state);
-          const metric = (key, value) => {
-            const failed = sectionFailed(data, key === 'read' || key === 'write' ? 'disks' : key);
-            return h('span', { className: 'dshr-dock-metric', key, title: failed ? t('statusStale') : undefined },
-              h('span', null, t(key)), h('strong', { className: 'dshr-mono' }, value),
-              failed && h('span', { className: 'dshr-section-stale' }, t('stale')));
-          };
+          const fresh = (section) => status !== 'stale' && !sectionFailed(data, section);
+          const cpuValue = data?.cpu?.percent;
+          const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
+          // Aligned columns: label | bar | percent (right-aligned) | amount. The box stays narrow
+          // so the Session title keeps its space. Disk I/O lives only in the panel.
+          const row = (key, level, amount) => [
+            h('span', { className: 'dshr-pm-label', key: `${key}-label` }, t(key)),
+            h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': fresh(key) ? usageTone(level) : 'unknown', 'aria-hidden': true },
+              valid(level) && h('i', { style: { width: `${clamp(level)}%` } })),
+            h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !fresh(key) }, percent(level, t)),
+            h('span', { className: 'dshr-mono dshr-pm-total', key: `${key}-amount` }, amount ?? ''),
+          ];
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
             h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
-              h('button', { type: 'button', className: 'dshr-dock-open', title: state.dialogError ? t('errorDialog') : t('open'),
+              h('button', { type: 'button', className: 'dshr-pill', title: state.dialogError ? t('errorDialog') : `${t('open')} · ${t(status)}`,
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
-              }, metric('cpu', percent(data?.cpu?.percent, t)), metric('memory', percent(ratio(data?.memory?.usedBytes, data?.memory?.totalBytes), t)),
-              metric('read', rate(data?.disks?.readBytesPerSecond, t)), metric('write', rate(data?.disks?.writeBytesPerSecond, t)),
-              h('span', { className: 'dshr-dock-state' }, h(Badge, { state }), h('span', { 'aria-hidden': true }, '↗'))),
-              (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-dock-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
+              },
+              row('cpu', cpuValue),
+              row('memory', memoryValue, memoryAmount(data?.memory, t)),
+              // A healthy box needs no indicator; any other state adds one dot at the edge.
+              status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
+              (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
         }
         function Cpu({ state }) {
           const cpu = state.data?.cpu;
-          const loads = [0, 1, 2].map((i) => number(cpu?.load?.[i], 2) ?? t('unavailable')).join(' / ');
-          return h(Card, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu'), aside: h('span', { className: 'dshr-muted' }, t('minute')) },
-            h('div', { className: 'dshr-hero-row' }, h('strong', { className: 'dshr-hero dshr-mono dshr-primary' }, percent(cpu?.percent, t)), h('span', { className: 'dshr-muted' }, t('cpuTotal'))),
-            h(Spark, { state, series: ['cpu'], label: t('cpu'), ceiling: 100 }),
-            !valid(cpu?.percent) && h('p', { className: 'dshr-note' }, t('cpuWaiting')),
-            h(Stat, { label: t('load'), value: loads }),
-            h('div', { className: 'dshr-stat-row' }, h(Stat, { label: t('iowait'), value: percent(cpu?.iowaitPercent, t) }), h(Stat, { label: t('steal'), value: percent(cpu?.stealPercent, t) })),
+          const fresh = !sectionFailed(state.data, 'cpu');
+          const loads = [0, 1, 2].map((i) => number(cpu?.load?.[i], 2) ?? t('unavailable')).join(' · ');
+          return h(Section, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu'), aside: t('loadShort', { values: loads }), asideTitle: t('load') },
+            h('div', { className: 'dshr-lead' },
+              h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(cpu?.percent) ? 'known' : 'unknown' }, percent(cpu?.percent, t)),
+              coreCount(state.data) && h('span', { className: 'dshr-muted dshr-cpu-meaning' }, t('cpuAverage', { count: coreCount(state.data) })),
+              h(Spark, { state, series: ['cpu'], label: t('cpu'), ceiling: 100 })),
+            h('div', { className: 'dshr-kvs' },
+              !valid(cpu?.percent) && h('span', { className: 'dshr-muted' }, t('cpuWaiting')),
+              h(Kv, { label: t('iowait'), value: percent(cpu?.iowaitPercent, t) }), h(Kv, { label: t('steal'), value: percent(cpu?.stealPercent, t) })),
             h('div', { className: 'dshr-cores', tabIndex: 0, role: 'region', 'aria-label': t('perCore') }, list(cpu?.cores).map((core) => h('div', { className: 'dshr-core', key: core.id },
-              h('div', { className: 'dshr-core-head dshr-mono' }, h('span', { className: 'dshr-muted', title: t('core', { id: core.id }) }, core.id), h('span', null, percent(core.percent, t))),
-              h(Meter, { value: core.percent, label: t('core', { id: core.id }) })))));
+              h('span', { className: 'dshr-muted dshr-mono' }, core.id),
+              h(Bar, { value: core.percent, label: t('core', { id: core.id }), fresh }),
+              h('span', { className: 'dshr-mono' }, percent(core.percent, t))))));
         }
         function Memory({ state }) {
           const memory = state.data?.memory;
           const usage = ratio(memory?.usedBytes, memory?.totalBytes);
           const usedOf = (used, total) => t('usedOf', { used: bytes(used, t), total: bytes(total, t) });
-          return h(Card, { title: t('memory'), stale: sectionFailed(state.data, 'memory'), aside: h('span', { className: 'dshr-muted' }, t('minute')) },
-            h('div', { className: 'dshr-hero-row' }, h('strong', { className: 'dshr-hero dshr-mono dshr-primary' }, percent(usage, t)), h('span', { className: 'dshr-mono dshr-muted' }, usedOf(memory?.usedBytes, memory?.totalBytes))),
-            h(Spark, { state, series: ['memory'], label: t('memory'), ceiling: 100 }),
-            h(Meter, { value: usage, label: t('memory') }),
-            h('div', { className: 'dshr-stats' }, h(Stat, { label: t('available'), value: bytes(memory?.availableBytes, t) }), h(Stat, { label: t('cached'), value: bytes(memory?.cachedBytes, t) })),
-            h('div', { className: 'dshr-stat-row' }, h(Stat, { label: t('swap'), value: memory?.swapTotalBytes === 0 ? t('swapOff') : usedOf(memory?.swapUsedBytes, memory?.swapTotalBytes) })));
-        }
-        function Rates({ first, second, firstValue, secondValue }) {
-          return h('div', { className: 'dshr-rate-pair' }, [[first, firstValue], [second, secondValue]].map(([label, value], index) =>
-            h('div', { key: label }, h('div', { className: index ? 'dshr-secondary' : 'dshr-primary' }, t(label)), h('div', { className: 'dshr-rate-value dshr-mono' }, rate(value, t)))));
+          return h(Section, { title: t('memory'), stale: sectionFailed(state.data, 'memory') },
+            h('div', { className: 'dshr-lead' },
+              h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(usage) ? 'known' : 'unknown' }, percent(usage, t)),
+              h(Bar, { value: usage, label: t('memory'), fresh: !sectionFailed(state.data, 'memory') }),
+              h('span', { className: 'dshr-mono' }, memoryAmount(memory, t))),
+            h('div', { className: 'dshr-kvs' },
+              h(Kv, { label: t('available'), value: bytes(memory?.availableBytes, t) }),
+              h(Kv, { label: t('cached'), value: bytes(memory?.cachedBytes, t) }),
+              h(Kv, { label: t('swap'), value: memory?.swapTotalBytes === 0 ? t('swapOff') : usedOf(memory?.swapUsedBytes, memory?.swapTotalBytes) })));
         }
         function Table({ headers, rows, label }) {
           return h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': label }, h('table', { className: 'dshr-table' },
-            h('thead', null, h('tr', null, headers.map((key, index) => h('th', { key, scope: 'col', className: index ? 'dshr-numeric' : '' }, t(key))))),
-            h('tbody', null, rows.map((row, i) => h('tr', { key: i }, row.map((value, index) => h('td', { key: index, className: `dshr-mono${index ? ' dshr-numeric' : ''}` }, value)))))));
+            h('thead', null, h('tr', null, headers.map((key, index) => h('th', { key, scope: 'col', className: index ? 'dshr-num' : '' }, t(key))))),
+            h('tbody', null, rows.map((row, i) => h('tr', { key: i }, row.map((value, index) => h('td', { key: index, className: `dshr-mono${index ? ' dshr-num' : ''}` }, value)))))));
+        }
+        function IoLead({ state, first, second, firstValue, secondValue, series, label }) {
+          return h('div', { className: 'dshr-lead' },
+            h('div', { className: 'dshr-rates' }, h(Kv, { label: t(first), value: rate(firstValue, t), swatch: 0 }), h(Kv, { label: t(second), value: rate(secondValue, t), swatch: 1 })),
+            h(Spark, { state, series, label }));
         }
         function Disk({ state }) {
           const disks = state.data?.disks;
           const devices = list(disks?.devices);
-          return h(Card, { title: t('disks'), stale: sectionFailed(state.data, 'disks'), aside: h('span', { className: 'dshr-muted' }, t('minute')) },
-            h(Rates, { first: 'read', second: 'write', firstValue: disks?.readBytesPerSecond, secondValue: disks?.writeBytesPerSecond }),
-            h(Spark, { state, series: ['read', 'write'], label: t('disks') }),
-            h('p', { className: 'dshr-note' }, t('diskScope')),
+          return h(Section, { title: t('disks'), stale: sectionFailed(state.data, 'disks'), aside: t('diskShort'), asideTitle: t('diskScope') },
+            h(IoLead, { state, first: 'read', second: 'write', firstValue: disks?.readBytesPerSecond, secondValue: disks?.writeBytesPerSecond, series: ['read', 'write'], label: t('disks') }),
+            // Per-device rows carry IOPS, latency and busy time, which the totals do not.
             devices.length ? h(Table, { label: t('devices'), headers: ['device', 'read', 'write', 'iops', 'await', 'util'], rows: devices.map((device) => [
               device.name, rate(device.readBytesPerSecond, t), rate(device.writeBytesPerSecond, t),
               `${number(device.readIops) ?? t('unavailable')} / ${number(device.writeIops) ?? t('unavailable')}`, ms(device.awaitMs, t), percent(device.utilPercent, t),
-            ]) }) : h('p', { className: 'dshr-note' }, t('noDevices')));
+            ]) }) : h('p', { className: 'dshr-empty' }, t('noDevices')));
         }
         function Network({ state }) {
           const network = state.data?.network;
           const interfaces = list(network?.interfaces);
-          return h(Card, { title: t('network'), stale: sectionFailed(state.data, 'network'), aside: h('span', { className: 'dshr-muted' }, t('minute')) },
-            h(Rates, { first: 'receive', second: 'transmit', firstValue: network?.receiveBytesPerSecond, secondValue: network?.transmitBytesPerSecond }),
-            h(Spark, { state, series: ['receive', 'transmit'], label: t('network') }),
-            h('p', { className: 'dshr-note' }, t('networkScope')),
-            interfaces.length ? h(Table, { label: t('interfaces'), headers: ['interface', 'receive', 'transmit'], rows: interfaces.map((item) => [item.name, rate(item.receiveBytesPerSecond, t), rate(item.transmitBytesPerSecond, t)]) }) : h('p', { className: 'dshr-note' }, t('noInterfaces')));
+          return h(Section, { title: t('network'), stale: sectionFailed(state.data, 'network'), aside: t('netShort'), asideTitle: t('networkScope') },
+            h(IoLead, { state, first: 'receive', second: 'transmit', firstValue: network?.receiveBytesPerSecond, secondValue: network?.transmitBytesPerSecond, series: ['receive', 'transmit'], label: t('network') }),
+            // One interface would only repeat the totals above.
+            interfaces.length > 1 ? h(Table, { label: t('interfaces'), headers: ['interface', 'receive', 'transmit'], rows: interfaces.map((item) => [item.name, rate(item.receiveBytesPerSecond, t), rate(item.transmitBytesPerSecond, t)]) })
+              : interfaces.length === 0 ? h('p', { className: 'dshr-empty' }, t('noInterfaces')) : null);
         }
         function Capacities({ state, locale }) {
           const capacities = list(state.data?.capacities);
-          return h(Card, { title: t('capacities'), aside: h('span', { className: 'dshr-muted' }, t('capacityCadence', { seconds: capacityInterval(state.data) / 1000 })) },
-            capacities.length ? h('div', { className: 'dshr-capacity-grid' }, capacities.map((item) => {
+          const sampled = capacities.map((item) => item.sampledAt).filter(valid);
+          const aside = [t('every', { seconds: capacityInterval(state.data) / 1000 }), sampled.length ? time(Math.max(...sampled), locale, t) : null].filter(Boolean).join(' · ');
+          return h(Section, { title: t('capacities'), aside },
+            capacities.length ? capacities.map((item) => {
               const label = capacityLabel(item, t);
               const usage = ratio(item.usedBytes, item.totalBytes);
-              const ok = item.status === 'ok';
+              // Keep the last complete values visible while a refresh is loading or has failed.
+              const hasCapacity = valid(item.totalBytes) && valid(item.usedBytes) && valid(item.availableBytes);
               const old = valid(item.sampledAt) && hostNow(state) - item.sampledAt > capacityInterval(state.data) * 1.5;
-              const status = { loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError';
-              return h('div', { className: 'dshr-capacity', key: item.path },
-                h('div', { className: 'dshr-stat' }, h('div', { className: 'dshr-capacity-title', title: label }, label), h('span', { className: 'dshr-mono' }, ok ? percent(usage, t) : t(status))),
-                h('span', { className: 'dshr-path dshr-mono dshr-muted', title: item.path }, item.path),
-                h(Meter, { value: ok ? usage : null, label }),
-                ok ? h('div', { className: 'dshr-capacity-stat dshr-mono' }, h('span', null, t('usedOf', { used: bytes(item.usedBytes, t), total: bytes(item.totalBytes, t) })), h('span', { className: 'dshr-muted' }, t('capacityFree', { value: bytes(item.availableBytes, t) }))) : null,
-                item.error && h('p', { className: 'dshr-capacity-error' }, item.error),
-                h('p', { className: 'dshr-note' }, [item.fsType, valid(item.sampledAt) ? t('sampled', { time: time(item.sampledAt, locale, t) }) : t('noSample')].filter(Boolean).join(' · ')),
-                old && h('p', { className: 'dshr-capacity-error' }, t('capacityStale')),
-                item.scope === 'mount' && h('p', { className: 'dshr-note' }, t('mountScope')));
-            })) : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noCapacities')));
+              const fresh = item.status === 'ok' && !old;
+              const statusText = item.status === 'ok' ? (old ? t('capacityStale') : null)
+                : t({ loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError');
+              const details = [
+                hasCapacity && t('capacityUsed', { used: bytes(item.usedBytes, t), total: bytes(item.totalBytes, t), free: bytes(item.availableBytes, t) }),
+                statusText, item.status === 'error' && item.error,
+                !fresh && valid(item.sampledAt) && t('sampled', { time: time(item.sampledAt, locale, t) }),
+              ].filter(Boolean).join(' · ');
+              return h('div', { className: 'dshr-cap', key: item.path, 'data-fresh': fresh },
+                h('div', { className: 'dshr-cap-name', title: item.fsType }, h('b', null, label), label !== item.path && h('span', { className: 'dshr-muted dshr-mono' }, item.path)),
+                h('span', { className: 'dshr-mono' }, hasCapacity ? percent(usage, t) : t('unavailable')),
+                h(Bar, { value: hasCapacity ? usage : null, label, fresh }),
+                h('div', { className: 'dshr-cap-values dshr-mono' }, details || t('unavailable')));
+            }) : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noCapacities')),
+            capacities.some((item) => item.scope === 'mount') && h('p', { className: 'dshr-foot' }, t('mountScope')));
         }
         function Processes({ state, locale }) {
           const processes = state.data?.processes;
           const items = sortedProcesses(processes?.items, state.sort);
-          const sortHeader = (sort, key) => h('th', { scope: 'col', className: 'dshr-numeric', 'aria-sort': state.sort === sort ? 'descending' : 'none' },
-            h('button', { type: 'button', className: 'dshr-sort-button', onClick: () => store.setSort(sort) }, t(key), state.sort === sort ? ' ↓' : ''));
-          return h(Card, { title: t('processes'), partial: sectionFailed(state.data, 'processes'), className: 'dshr-processes', aside: h('select', { value: state.sort, 'aria-label': t('sort'), onChange: (event) => store.setSort(event.target.value) },
-            h('option', { value: 'cpu' }, t('sortCpu')), h('option', { value: 'memory' }, t('sortMemory'))) },
-            h('div', { className: 'dshr-stat-row dshr-muted' }, h('span', null, t('processCount', { count: items.length, total: valid(processes?.total) ? processes.total : t('unavailable') })),
-              h('span', null, valid(processes?.sampledAt) ? t('sampled', { time: time(processes.sampledAt, locale, t) }) : t('noSample')),
-              state.detailPending ? h('span', { role: 'status' }, t('updating')) : valid(processes?.sampledAt) && hostNow(state) - processes.sampledAt >= staleAfter(state.data) ? h('span', null, t('stale')) : null),
+          const sortHeader = (sort, key) => h('th', { scope: 'col', className: 'dshr-num', 'aria-sort': state.sort === sort ? 'descending' : 'none' },
+            h('button', { type: 'button', className: 'dshr-sort', 'aria-pressed': state.sort === sort, onClick: () => store.setSort(sort) }, t(key), state.sort === sort ? ' ↓' : ''));
+          const processStale = valid(processes?.sampledAt) && hostNow(state) - processes.sampledAt >= staleAfter(state.data);
+          const aside = [
+            valid(processes?.total) && t('processCount', { count: items.length, total: processes.total }),
+            state.detailPending ? t('updating') : processStale ? t('stale') : null,
+          ].filter(Boolean).join(' · ');
+          // Partial process data is already announced once by the dialog banner and its notes.
+          return h(Section, { title: t('processes'), className: 'dshr-procs', aside },
             items.length ? h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': t('processes') }, h('table', { className: 'dshr-table' },
+              h('colgroup', null, h('col', { className: 'dshr-c-pid' }), h('col', { className: 'dshr-c-user' }), h('col', null), h('col', { className: 'dshr-c-cpu' }), h('col', { className: 'dshr-c-mem' })),
               h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pid')), h('th', { scope: 'col' }, t('user')), h('th', { scope: 'col' }, t('name')), sortHeader('cpu', 'cpu'), sortHeader('memory', 'rss'))),
-              h('tbody', null, items.map((item) => h('tr', { key: item.pid }, h('td', { className: 'dshr-mono' }, item.pid), h('td', { className: 'dshr-user', title: item.user }, item.user),
-                h('td', { className: 'dshr-process-name dshr-mono', title: item.name }, item.name), h('td', { className: 'dshr-numeric dshr-mono' }, percent(item.cpuPercent, t, false)), h('td', { className: 'dshr-numeric dshr-mono' }, bytes(item.rssBytes, t)))))))
+              h('tbody', null, items.map((item) => h('tr', { key: item.pid },
+                h('td', { className: 'dshr-mono dshr-muted' }, item.pid), h('td', { className: 'dshr-muted', title: item.user }, item.user),
+                h('td', { className: 'dshr-mono', title: item.name }, item.name), h('td', { className: 'dshr-num dshr-mono' }, percent(item.cpuPercent, t, false)),
+                h('td', { className: 'dshr-num dshr-mono' }, bytes(item.rssBytes, t)))))))
               : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noProcesses')),
-            h('p', { className: 'dshr-note' }, t('processCpuNote')));
+            h('p', { className: 'dshr-foot' }, t('processCpuNote')));
         }
         function Overlay() {
           const locale = useLocale();
@@ -735,6 +788,7 @@ window.__ModuleLoader__.load({
           const host = data?.host;
           const status = health(state);
           const notice = errorText(state.error, t) || ({ loading: t('statusLoading'), stale: t('statusStale'), paused: t('statusPaused'), partial: t('statusPartial') }[status] ?? '');
+          const hostText = host ? t('hostSummary', { hostname: host.hostname, cores: t('cores', { count: valid(host.cpuCount) ? host.cpuCount : t('unavailable') }), uptime: duration(host.uptimeSeconds, t) }) : t('hostUnknown');
           const outside = (event) => {
             if (event.target !== event.currentTarget) return false;
             const bounds = event.currentTarget.getBoundingClientRect();
@@ -748,24 +802,21 @@ window.__ModuleLoader__.load({
               onClick: (event) => { if (backdropDown.current && outside(event)) store.setOpen(false); backdropDown.current = false; },
             },
             h('header', { className: 'dshr-head' },
-              h('div', { className: 'dshr-head-row' }, h('div', null, h('h1', { id: titleId }, t('title')),
-                h('p', { className: 'dshr-host dshr-muted dshr-mono' }, host ? t('hostLine', { hostname: host.hostname, platform: host.platform, cores: t('cores', { count: valid(host.cpuCount) ? host.cpuCount : t('unavailable') }) }) : t('hostUnknown'))),
-                h('div', { className: 'dshr-actions' }, h(Badge, { state }), state.error && h('button', { type: 'button', onClick: () => store.retry() }, t('retry')),
-                  h('button', { type: 'button', className: 'dshr-close', ref: closeRef, 'aria-label': t('close'), title: t('close'), onClick: () => store.setOpen(false) }, h('span', { 'aria-hidden': true }, '×')))),
-              h('div', { className: 'dshr-meta dshr-muted', id: descriptionId }, h('span', { className: 'dshr-mono' }, data ? t('sampled', { time: time(data.sampledAt, locale, t) }) : t('noSample')),
-                h('span', null, t('cadence', { metrics: interval(data) / 1000, capacity: capacityInterval(data) / 1000 })), h('span', null, t('uptime', { duration: duration(host?.uptimeSeconds, t) }))),
-              notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} ${notice}` : notice)),
-            state.open && h('div', { className: 'dshr-body' },
-              h('div', { className: 'dshr-grid' }, h(Cpu, { state }), h(Memory, { state })),
-              h('div', { className: 'dshr-grid' }, h(Disk, { state }), h(Network, { state })),
-              h(Capacities, { state, locale }), h(Processes, { state, locale }),
-              list(data?.errors).length > 0 && h('details', { className: 'dshr-details' }, h('summary', null, t('notes', { count: data.errors.length })),
-                h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`))))),
-            h('footer', { className: 'dshr-footer' }, h('span', null, t('minute')), h('span', { className: 'dshr-mono' },
-              t('sampler', { value: ms(data?.diagnostics?.sampleDurationMs, t) }), valid(data?.diagnostics?.processDurationMs) ? ` · ${t('processSampler', { value: ms(data.diagnostics.processDurationMs, t) })}` : ''))));
+              h('h1', { id: titleId }, t('title')),
+              h('p', { className: 'dshr-host', id: descriptionId }, hostText),
+              h('span', { className: 'dshr-status' }, h('span', { className: 'dshr-dot', 'data-health': status, 'aria-hidden': true }),
+                h('span', { className: 'dshr-mono' }, [t(status), data ? time(data.sampledAt, locale, t) : null, t('every', { seconds: interval(data) / 1000 })].filter(Boolean).join(' · '))),
+              state.error && h('button', { type: 'button', onClick: () => store.retry() }, t('retry')),
+              h('button', { type: 'button', className: 'dshr-close', ref: closeRef, 'aria-label': t('close'), title: t('close'), onClick: () => store.setOpen(false) }, h('span', { 'aria-hidden': true }, '×'))),
+            notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} ${notice}` : notice),
+            state.open && h('div', { className: 'dshr-body', tabIndex: 0, role: 'region', 'aria-label': t('title') },
+              h('div', { className: 'dshr-col' }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
+              h('div', { className: 'dshr-col dshr-side' }, h(Processes, { state, locale }), h(Capacities, { state, locale })),
+              list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
+                h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`)))))));
         }
-        ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
-          name: 'conversation.composer.dock', id: 'resource-monitor-strip', order: 20,
+        ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+          name: 'conversation.session.header.utilities', id: 'resource-monitor-strip', order: -10,
         }, Dock));
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'resource-monitor-panel', order: 20,

@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+// Static layout contracts only: no React/DOM emulation or fake visual verification.
+const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+const panel = source.match(/const PANEL_CSS = `([\s\S]*?)`;/)?.[1];
+const section = (name, next) => source.slice(source.indexOf(`function ${name}(`), source.indexOf(`function ${next}(`));
+const rule = (selector) => {
+  const start = panel.indexOf(`${selector}{`);
+  assert.notEqual(start, -1, `Missing ${selector}`);
+  return panel.slice(start, panel.indexOf('}', start) + 1);
+};
+
+test('one centred surface: no nested cards, hairline sections, readable type', () => {
+  assert.match(rule('.dshr-dialog'), /width:min\(1100px,calc\(100vw - 32px\)\)/);
+  assert.match(rule('.dshr-dialog'), /margin:auto/);
+  assert.match(rule('.dshr-dialog'), /font-size:12px/);
+  assert.doesNotMatch(panel, /\.dshr-card|\.dshr-hero|\.dshr-footer/);
+  assert.match(rule('.dshr-sec'), /border-bottom:1px solid var\(--dsw-alias-border-l1\)/);
+  assert.doesNotMatch(rule('.dshr-sec'), /background|border-radius/);
+  // Nothing smaller than 11px anywhere in the panel.
+  for (const match of panel.matchAll(/font-size:(\d+)px/g)) assert.ok(Number(match[1]) >= 11, match[0]);
+  assert.match(rule('.dshr-body'), /grid-template-columns:minmax\(0,7fr\) minmax\(0,5fr\)/);
+  assert.match(panel, /@media\(max-width:900px\)\{\.dshr-body\{grid-template-columns:minmax\(0,1fr\)\}/);
+});
+
+test('brand colour is not used for data; series are distinguished by stroke style', () => {
+  assert.doesNotMatch(panel, /brand-primary/);
+  assert.match(rule('.dshr-spark'), /color:var\(--dsw-alias-state-success-primary\)/);
+  assert.match(rule('.dshr-spark-line.dshr-s2'), /stroke-dasharray/);
+  assert.match(rule('.dshr-sw.dshr-s2'), /dashed/);
+  // Warning text is mixed toward the text colour for contrast instead of raw amber.
+  assert.match(rule('.dshr-flag'), /color-mix\(in srgb,var\(--dsw-alias-state-warn-primary\) 55%,var\(--dsw-alias-label-primary\)\)/);
+});
+
+test('redundant chrome removed: one cadence each, no per-card info toggles or diagnostics footer', () => {
+  assert.doesNotMatch(source, /t\('minute'\)/);
+  assert.doesNotMatch(source, /className: 'dshr-scope'/);
+  assert.doesNotMatch(source, /h\('select'/);
+  assert.doesNotMatch(source, /t\('sampler'/);
+  assert.doesNotMatch(section('Memory', 'Table'), /Spark/);
+  assert.match(section('Network', 'Capacities'), /interfaces\.length > 1 \? h\(Table/);
+  assert.equal((source.match(/t\('mountScope'\)/g) || []).length, 1);
+});
+
+test('every metric survives the redesign', () => {
+  const cpu = section('Cpu', 'Memory');
+  for (const metric of ['cpu?.percent', 'cpu?.load', 'cpu?.iowaitPercent', 'cpu?.stealPercent', 'cpu?.cores', 'core.percent']) assert.ok(cpu.includes(metric), metric);
+  const memory = section('Memory', 'Table');
+  for (const metric of ['usage', 'memoryAmount', 'availableBytes', 'cachedBytes', 'swapTotalBytes', 'swapUsedBytes']) assert.ok(memory.includes(metric), metric);
+  const disk = section('Disk', 'Network');
+  for (const metric of ['readBytesPerSecond', 'writeBytesPerSecond', 'readIops', 'writeIops', 'awaitMs', 'utilPercent', 'diskScope']) assert.ok(disk.includes(metric), metric);
+  const network = section('Network', 'Capacities');
+  for (const metric of ['receiveBytesPerSecond', 'transmitBytesPerSecond', 'networkScope']) assert.ok(network.includes(metric), metric);
+  const processes = section('Processes', 'Overlay');
+  for (const metric of ['item.pid', 'item.user', 'item.name', 'item.cpuPercent', 'item.rssBytes', 'processes.total']) assert.ok(processes.includes(metric), metric);
+  assert.match(processes, /percent\(item\.cpuPercent, t, false\)/);
+  assert.match(processes, /sortHeader\('cpu', 'cpu'\)/);
+  assert.match(processes, /sortHeader\('memory', 'rss'\)/);
+  assert.match(source, /const POLL_MS = 2000/);
+});
+
+test('capacity keeps last complete values during refresh and shows full paths without truncation', () => {
+  const capacity = section('Capacities', 'Processes');
+  assert.match(capacity, /const hasCapacity = valid\(item\.totalBytes\)/);
+  assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);
+  for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(capacity.includes(key), key);
+  // Only process cells may truncate (full text kept in title); storage paths always wrap.
+  assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td']);
+  assert.match(section('Processes', 'Overlay'), /title: item\.name/);
+  assert.match(rule('.dshr-cap-name'), /overflow-wrap:anywhere/);
+});
+
+test('native dialog, keyboard scroll and theme-only colours remain intact', () => {
+  assert.match(rule('.dshr-dialog'), /pointer-events:auto/);
+  assert.match(rule('.dshr-dialog::backdrop'), /pointer-events:auto/);
+  assert.match(rule('.dshr-body'), /overflow:auto;[\s\S]*min-height:0/);
+  assert.match(source, /className: 'dshr-body', tabIndex: 0, role: 'region'/);
+  assert.match(source, /className: 'dshr-cores', tabIndex: 0, role: 'region'/);
+  assert.match(source, /className: 'dshr-scroll', tabIndex: 0, role: 'region'/);
+  assert.match(source, /dialog\.showModal\(\)/);
+  assert.doesNotMatch(panel, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(/i);
+});

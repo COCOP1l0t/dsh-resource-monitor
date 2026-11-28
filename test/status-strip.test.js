@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+
+const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
+let definition;
+const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
+new vm.Script(source).runInContext(context, { timeout: 1000 });
+const { memorySummary, memoryAmount, usageTone, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
+const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
+
+test('memory summary always keeps used, total and percentage with a common unit', () => {
+  const GiB = 1024 ** 3;
+  assert.equal(memorySummary({ usedBytes: 32, totalBytes: 64 }, t), '32 / 64 B · 50.0%');
+  assert.equal(memorySummary({ usedBytes: 32.8 * GiB, totalBytes: 62.3 * GiB }, t), '32.8 / 62.3 GiB · 52.6%');
+  assert.equal(memorySummary({ usedBytes: 0, totalBytes: 64 * GiB }, t), '0.0 / 64.0 GiB · 0.0%');
+  assert.equal(memorySummary({ usedBytes: null, totalBytes: 64 * GiB }, t), '— / 64.0 GiB · —');
+  assert.equal(memorySummary({ usedBytes: GiB, totalBytes: null }, t), '1.0 GiB / — · —');
+  assert.equal(memorySummary(undefined, t), '— / — · —');
+  assert.equal(memoryAmount({ usedBytes: 32.8 * GiB, totalBytes: 62.3 * GiB }, t), '32.8 / 62.3 GiB');
+});
+
+test('utilization colors reflect explicit thresholds and never imply unknown is healthy', () => {
+  assert.equal(usageTone(null), 'unknown');
+  assert.equal(usageTone(0), 'normal');
+  assert.equal(usageTone(79.9), 'normal');
+  assert.equal(usageTone(80), 'elevated');
+  assert.equal(usageTone(90), 'critical');
+});
+
+test('header box shows only CPU and memory as two narrow, column-aligned rows', () => {
+  assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
+  assert.match(dock, /row\('cpu', cpuValue\)/);
+  assert.match(dock, /row\('memory', memoryValue, memoryAmount\(data\?\.memory, t\)\)/);
+  assert.doesNotMatch(dock, /network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
+  // label | bar | right-aligned percent | amount; fixed columns keep rows aligned when the amount hides.
+  assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 40px 42px auto;/);
+  assert.match(dockCss, /\.dshr-pm-label\{grid-column:1\}\.dshr-pill \.dshr-mini\{grid-column:2\}\.dshr-pm-pct\{grid-column:3;text-align:end\}\.dshr-pm-total\{grid-column:4\}/);
+  assert.match(dockCss, /\.dshr-mini>i\{[^}]*state-idle-primary/);
+  // A live box shows no status dot; only abnormal states add one.
+  assert.match(dock, /status !== 'live' && h\('span', \{ className: 'dshr-dot'/);
+  assert.match(dockCss, /min-height:24px/);
+  assert.doesNotMatch(dockCss, /position:fixed|position:absolute/);
+});
+
+test('panel labels total CPU as the average of all cores', () => {
+  assert.equal(dictionaries.zh.cpuAverage, '{count} 核平均（100% = 全部满载）');
+  assert.match(source, /coreCount\(state\.data\) && h\('span'/);
+});
+
+test('colour encodes data only: tone fills, never coloured value text', () => {
+  for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
+  assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
+  assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
+  // Narrow windows drop the detail column instead of squeezing the Session title.
+  assert.match(dockCss, /@media\(max-width:1100px\)\{\.dshr-pm-total\{display:none\}\}/);
+});

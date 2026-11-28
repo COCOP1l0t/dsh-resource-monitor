@@ -149,8 +149,9 @@ test('lazy self-contained module, matching slot seats, no private modules or glo
   assert.match(source, /const React = require\('react'\)/);
   assert.equal((source.match(/require\(/g) || []).length, 1);
   assert.doesNotMatch(source, /react-dom|createPortal|document\.body|innerHTML|localStorage|sessionStorage|setInterval\(/);
-  assert.match(source, /ctx\.slots\.inject\('conversation\.composer\.dock'/);
-  assert.match(source, /name: 'conversation\.composer\.dock', id: 'resource-monitor-strip', order: 20/);
+  assert.match(source, /ctx\.slots\.inject\('conversation\.session\.header\.utilities'/);
+  assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
+  assert.doesNotMatch(source, /ctx\.slots\.inject\('conversation\.(?:composer|input)\.dock'/);
   assert.match(source, /ctx\.slots\.inject\('shell\.overlay'/);
   assert.doesNotMatch(source, /sidebar|shell\.navigation/);
   const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
