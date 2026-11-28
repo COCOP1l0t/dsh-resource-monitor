@@ -116,7 +116,24 @@ window.__ModuleLoader__.load({
     function memorySummary(memory, t) {
       return `${memoryAmount(memory, t)} · ${percent(ratio(memory?.usedBytes, memory?.totalBytes), t)}`;
     }
-    const usageTone = (value) => !valid(value) ? 'unknown' : value >= 90 ? 'critical' : value >= 80 ? 'elevated' : 'normal';
+    // Discrete tone: fallback colour (when color-mix is unsupported) and the unknown/stale state.
+    const usageTone = (value) => !valid(value) ? 'unknown' : value >= 90 ? 'critical' : value >= 60 ? 'elevated' : 'normal';
+    // Continuous load colour, built only from theme tokens:
+    // 0–60% green · 60→80% green→yellow · 80→95% yellow→red · ≥95% red.
+    const SUCCESS = 'var(--dsw-alias-state-success-primary)';
+    const WARN = 'var(--dsw-alias-state-warn-primary)';
+    const ERROR = 'var(--dsw-alias-state-error-primary)';
+    function loadColor(value) {
+      if (!valid(value)) return undefined;
+      const v = clamp(value);
+      const mix = (to, from, start, end) => `color-mix(in srgb, ${to} ${((v - start) / (end - start) * 100).toFixed(1)}%, ${from})`;
+      if (v <= 60) return SUCCESS;
+      if (v < 80) return mix(WARN, SUCCESS, 60, 80);
+      if (v < 95) return mix(ERROR, WARN, 80, 95);
+      return ERROR;
+    }
+    // Inline style for a meter fill; stale data keeps the CSS idle grey.
+    const fillStyle = (value, fresh) => ({ width: `${clamp(value)}%`, ...(fresh ? { backgroundColor: loadColor(value) } : {}) });
     // Total CPU is the average over every logical core (0–100%).
     const coreCount = (data) => valid(data?.host?.cpuCount) && data.host.cpuCount > 0 ? data.host.cpuCount
       : list(data?.cpu?.cores).length || null;
@@ -413,6 +430,8 @@ window.__ModuleLoader__.load({
 .dshr-dock .dshr-retry{padding:2px 8px}
 .dshr-mini{width:48px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
 .dshr-mini>i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
+.dshr-mini>i,.dshr-fill{transition:width .4s ease,background-color .4s ease}
+@media(prefers-reduced-motion:reduce){.dshr-mini>i,.dshr-fill{transition:none}}
 .dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 [data-tone=normal]>i,.dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
 [data-tone=elevated]>i,.dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
@@ -505,7 +524,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -584,7 +603,7 @@ window.__ModuleLoader__.load({
           const known = valid(value);
           return h('div', { className: 'dshr-bar', role: known ? 'meter' : 'img', 'aria-label': `${label}: ${percent(value, t)}`,
             ...(known ? { 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': clamp(value) } : {}),
-          }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? usageTone(value) : 'unknown', style: { width: `${clamp(value)}%` } }));
+          }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? usageTone(value) : 'unknown', style: fillStyle(value, fresh) }));
         }
         function Spark({ state, series, label, ceiling }) {
           const endAt = hostNow(state);
@@ -625,7 +644,7 @@ window.__ModuleLoader__.load({
           const row = (key, level) => [
             h('span', { className: 'dshr-pm-label', key: `${key}-label` }, t(key)),
             h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': fresh(key) ? usageTone(level) : 'unknown', 'aria-hidden': true },
-              valid(level) && h('i', { style: { width: `${clamp(level)}%` } })),
+              valid(level) && h('i', { style: fillStyle(level, fresh(key)) })),
             h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !fresh(key) }, percent(level, t)),
           ];
           const tooltip = state.dialogError ? t('errorDialog')

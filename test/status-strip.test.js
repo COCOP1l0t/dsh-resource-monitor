@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -26,9 +26,27 @@ test('memory summary always keeps used, total and percentage with a common unit'
 test('utilization colors reflect explicit thresholds and never imply unknown is healthy', () => {
   assert.equal(usageTone(null), 'unknown');
   assert.equal(usageTone(0), 'normal');
-  assert.equal(usageTone(79.9), 'normal');
-  assert.equal(usageTone(80), 'elevated');
+  assert.equal(usageTone(59.9), 'normal');
+  assert.equal(usageTone(60), 'elevated');
   assert.equal(usageTone(90), 'critical');
+});
+
+test('load colour is green to 60%, then blends smoothly to yellow and red using theme tokens', () => {
+  const S = 'var(--dsw-alias-state-success-primary)';
+  const W = 'var(--dsw-alias-state-warn-primary)';
+  const E = 'var(--dsw-alias-state-error-primary)';
+  assert.equal(loadColor(null), undefined);
+  assert.equal(loadColor(0), S);
+  assert.equal(loadColor(60), S);
+  assert.equal(loadColor(70), `color-mix(in srgb, ${W} 50.0%, ${S})`);
+  assert.equal(loadColor(80), `color-mix(in srgb, ${E} 0.0%, ${W})`);
+  assert.equal(loadColor(87.5), `color-mix(in srgb, ${E} 50.0%, ${W})`);
+  assert.equal(loadColor(95), E);
+  assert.equal(loadColor(250), E);
+  // Every meter (header box and panel) uses the same fill style, and changes animate.
+  assert.equal((source.match(/style: fillStyle\(/g) || []).length, 2);
+  assert.match(dockCss, /\.dshr-mini>i,\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-mini>i,\.dshr-fill\{transition:none\}\}/);
 });
 
 test('header box shows only CPU and memory as two symmetric percentage rows', () => {
