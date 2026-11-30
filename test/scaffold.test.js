@@ -8,10 +8,12 @@ const manifest = JSON.parse(await text('package.json'));
 
 test('package declares the complete private DSH monitor bundle', async () => {
   assert.equal(manifest.name, '@caminowang/dsh-resource-monitor');
-  assert.equal(manifest.version, '0.2.0');
+  // Not tied to a specific release: any valid semantic version passes.
+  assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
   assert.equal(manifest.private, true);
   assert.equal(manifest.type, 'module');
-  assert.equal(manifest.engines.dsh, '0.2.2-rc.5');
+  // A range, not an exact pin: DSH refuses to load a bundle whose engines.dsh it does not satisfy.
+  assert.match(manifest.engines.dsh, /^>=\S+ <\S+$/);
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(manifest.dsh.client.platform, 'web');
   assert.equal(manifest.exports['./client'], './client.js');

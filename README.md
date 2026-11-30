@@ -32,7 +32,7 @@
 
 ## 安装
 
-适用于 DSH 0.2.2-rc.5，运行在 Linux 主机上。
+适用于 DSH 0.2.2-rc.5 及之后的 0.2.x 版本，运行在 Linux 主机上。
 
 ```sh
 git clone git@git.woa.com:caminowang/dsh-resource-monitor.git
