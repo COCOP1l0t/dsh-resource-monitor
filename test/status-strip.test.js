@@ -69,7 +69,8 @@ test('header box shows CPU, memory and model health as three symmetric percentag
 });
 
 test('panel labels total CPU as the average of all cores', () => {
-  assert.equal(dictionaries.zh.cpuAverage, '{count} 核平均（100% = 全部满载）');
+  assert.equal(dictionaries.zh.cpuAverage, '{count} 核平均');
+  assert.equal(dictionaries.en.cpuAverage, 'avg of {count} cores');
   assert.match(source, /coreCount\(state\.data\) && h\('span'/);
 });
 
@@ -134,4 +135,13 @@ test('model health is coloured only once it has enough samples and recent activi
   assert.equal(ago(26 * 60 * 60_000, t), '1 d 2 h');
   assert.equal(ago(10_000, t), '1 min');
   assert.match(dock, /modelFresh = status !== 'stale' && !!healthData && rating\.reliable && !rating\.idle/);
+});
+
+test('model health notes are terse key-value tokens', () => {
+  assert.equal(dictionaries.zh.healthFew, '计分 {count}/{min}');
+  assert.equal(dictionaries.zh.healthIdle, '空闲 {duration}');
+  assert.equal(dictionaries.zh.healthNote, '窗口 {size} 次/项 · 统计起点 {time}');
+  assert.equal(dictionaries.en.healthNote, 'Window {size}/row · since {time}');
+  assert.doesNotMatch(source, /cpuWaiting|healthTipFew|healthTipIdle/);
+  assert.match(source, /`\$\{t\('statusStale'\)\} · \$\{notice\}`/);
 });

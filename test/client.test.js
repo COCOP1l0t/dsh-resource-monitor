@@ -203,8 +203,13 @@ test('flat English/Chinese dictionaries agree and cover literal translation keys
   for (const match of source.matchAll(/\bt\('([^']+)'/g)) assert.ok(match[1] in dictionaries.en, match[1]);
   assert.match(source, /ctx\.locale\.register\('resource-monitor', 'en', dictionaries\.en\)/);
   assert.match(source, /ctx\.locale\.register\('resource-monitor', 'zh', dictionaries\.zh\)/);
-  assert.match(dictionaries.en.mountScope, /quota.*driver/);
-  assert.match(dictionaries.en.diskScope, /Local block devices only/);
+  assert.equal(dictionaries.en.mountScope, 'Capacity source: mount (statfs)');
+  assert.equal(dictionaries.zh.mountScope, '容量来源: 挂载 (statfs)');
+  assert.equal(dictionaries.en.diskScope, 'Scope: local block devices');
+  assert.equal(dictionaries.zh.diskScope, '范围: 本地块设备');
+  // Terse key-value copy: no sentence punctuation in any visible string.
+  for (const [key, value] of Object.entries(dictionaries.zh)) assert.doesNotMatch(value, /[。；]/, key);
+  for (const [key, value] of Object.entries(dictionaries.en)) if (!['history', 'timelineAria', 'expand'].includes(key)) assert.doesNotMatch(value, /\.(\s|$)|;/, key);
 });
 
 test('formatters distinguish missing, zero, overall CPU and multicore process CPU', () => {
