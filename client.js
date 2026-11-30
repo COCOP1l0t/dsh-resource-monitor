@@ -44,6 +44,21 @@ window.__ModuleLoader__.load({
         every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'all interfaces',
         hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
         cpuAverage: 'average of {count} cores (100% = all busy)', sectionFailed: 'This section could not be collected.',
+        model: 'Model', modelHealth: 'Model health', healthWindow: 'Last {count} chat attempts', healthWindowPartial: 'Last {count} chat attempts (window {size})',
+        healthTooltip: 'Model health {value} (last {count} chat attempts)', healthTipFew: 'only {count} scored, not coloured yet', healthTipIdle: 'last request {duration} ago', agoDays: '{value} d', agoHours: '{value} h', agoMinutes: '{value} min',
+        healthInsufficient: 'No scored attempts in the window yet: they were all cancelled, refused or misconfigured.',
+        healthNone: 'No model requests since the plugin started.', healthFew: 'Only {count} scored attempts so far; the colour appears from {min}.', healthIdle: 'No chat request for {duration}; this rating may be out of date.', healthUnavailable: 'This host does not report model health.',
+        'health.success': 'Succeeded', 'health.failure': 'Provider errors', 'health.config': 'Config errors',
+        'health.refused': 'Refused / quota', 'health.aborted': 'Cancelled',
+        latency: 'Duration p50 / p95', latencyTitle: 'Time from dispatch to the final chunk of successful attempts; p95 needs 20 samples.', windowSince: 'Oldest in window', lastError: 'Last error', lastErrorValue: '{code} at {time}',
+        modelCol: 'Model', healthCol: 'Health', attempts: 'Attempts', attemptsTitle: 'Attempts in this model’s last {size}', errorsCol: 'Errors', p95: 'p95', perModel: 'Per model',
+        noModels: 'No requests per model yet.', byPurpose: 'By purpose:',
+        'purpose.chat': 'Chat', 'purpose.compaction': 'Compaction', 'purpose.session-title': 'Title', 'purpose.auto-review': 'Auto review',
+        healthTimeline: 'Attempts per minute · all purposes · last {minutes} min', timelineStart: '{minutes} min ago', timelineEnd: 'now', timelinePeak: 'peak {count}/min', notScored: 'Not scored',
+        timelineAria: 'Last {minutes} min: {success} succeeded, {failure} provider errors, {other} not scored', purposeValue: '{health} · {count} attempts',
+        seconds: '{value} s',
+        healthFormula: 'Health = succeeded ÷ (succeeded + provider errors) over the most recent {size} attempts, so each retry counts. Config errors, refusals or quota limits, and cancellations stay in the window but are not scored. The headline and the header box cover chat requests only; each model and purpose has its own last-{size} window, and the chart counts every purpose by minute.',
+        healthNote: 'Each row covers its own last {size} attempts; retries count separately; config errors, refusals and cancellations are not scored. In memory since {time}.',
       },
       zh: {
         title: '资源监控', open: '打开资源监控', close: '关闭资源监控', retry: '重试',
@@ -81,6 +96,21 @@ window.__ModuleLoader__.load({
         every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '全部接口合计',
         hostSummary: '{hostname} · {cores} · 已运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
         cpuAverage: '{count} 核平均（100% = 全部满载）', sectionFailed: '本项采集失败。',
+        model: '模型', modelHealth: '模型健康度', healthWindow: '最近 {count} 次对话请求', healthWindowPartial: '最近 {count} 次对话请求（窗口 {size} 次）',
+        healthTooltip: '模型健康度 {value}（最近 {count} 次对话请求）', healthTipFew: '仅 {count} 次计分，暂不着色', healthTipIdle: '最近一次请求在 {duration}前', agoDays: '{value} 天', agoHours: '{value} 小时', agoMinutes: '{value} 分钟',
+        healthInsufficient: '窗口内暂无可计分的请求：均为取消、拒绝或配置错误。',
+        healthNone: '插件启动以来还没有模型请求。', healthFew: '目前仅 {count} 次计分请求，满 {min} 次后显示颜色。', healthIdle: '已有 {duration}没有对话请求，数值可能已过时。', healthUnavailable: '主机未提供模型健康数据。',
+        'health.success': '成功', 'health.failure': '服务商错误', 'health.config': '配置错误',
+        'health.refused': '拒绝 / 额度', 'health.aborted': '已取消',
+        latency: '耗时 p50 / p95', latencyTitle: '成功请求从发出到最后一个分片的总耗时；满 20 个样本才显示 p95。', windowSince: '窗口最早一次', lastError: '最近错误', lastErrorValue: '{code}，{time}',
+        modelCol: '模型', healthCol: '健康度', attempts: '次数', attemptsTitle: '该模型最近 {size} 次中的尝试次数', errorsCol: '错误', p95: 'p95', perModel: '按模型',
+        noModels: '暂无按模型统计的请求。', byPurpose: '按用途：',
+        'purpose.chat': '对话', 'purpose.compaction': '压缩', 'purpose.session-title': '标题', 'purpose.auto-review': '自动审查',
+        healthTimeline: '每分钟请求尝试 · 全部用途 · 最近 {minutes} 分钟', timelineStart: '{minutes} 分钟前', timelineEnd: '现在', timelinePeak: '峰值 {count} 次/分钟', notScored: '不计分',
+        timelineAria: '最近 {minutes} 分钟：成功 {success} 次，服务商错误 {failure} 次，不计分 {other} 次', purposeValue: '{health} · {count} 次',
+        seconds: '{value} 秒',
+        healthFormula: '健康度 = 最近 {size} 次请求尝试中，成功 ÷（成功 + 服务商错误），重试也单独计数。配置错误、拒绝或额度不足、取消占用窗口名额但不计分。总览和顶栏指标只统计对话请求；每个模型、每种用途各自统计最近 {size} 次，柱状图按分钟统计全部用途。',
+        healthNote: '每行各自统计最近 {size} 次；重试单独计数；配置错误、拒绝和取消不计分。数据仅在内存中，自 {time} 起统计。',
       },
     };
 
@@ -132,8 +162,40 @@ window.__ModuleLoader__.load({
       if (v < 95) return mix(ERROR, WARN, 80, 95);
       return ERROR;
     }
+    // Model health runs the other way (high is good):
+    // ≥98% green · 98→90% green→yellow · 90→75% yellow→red · <75% red.
+    const healthTone = (value) => !valid(value) ? 'unknown' : value >= 98 ? 'normal' : value >= 90 ? 'elevated' : 'critical';
+    function healthColor(value) {
+      if (!valid(value)) return undefined;
+      const v = clamp(value);
+      const mix = (to, from, start, end) => `color-mix(in srgb, ${to} ${((start - v) / (start - end) * 100).toFixed(1)}%, ${from})`;
+      if (v >= 98) return SUCCESS;
+      if (v > 90) return mix(WARN, SUCCESS, 98, 90);
+      if (v > 75) return mix(ERROR, WARN, 90, 75);
+      return ERROR;
+    }
     // Inline style for a meter fill; stale data keeps the CSS idle grey.
-    const fillStyle = (value, fresh) => ({ width: `${clamp(value)}%`, ...(fresh ? { backgroundColor: loadColor(value) } : {}) });
+    const fillStyle = (value, fresh, color = loadColor) => ({ width: `${clamp(value).toFixed(1)}%`, ...(fresh ? { backgroundColor: color(value) } : {}) });
+    // Host snapshots without the field (older Host, or no LLM service) report null.
+    const llmHealthOf = (data) => data?.llmHealth && typeof data.llmHealth === 'object' && data.llmHealth.overall ? data.llmHealth : null;
+    const windowSize = (healthData) => valid(healthData?.windowSize) ? healthData.windowSize : 100;
+    // A count window never ages and retries count separately, so colour is withheld for a
+    // handful of samples and for a rating whose last chat request is long past.
+    function healthRating(healthData, summary = healthData?.overall) {
+      const reliableAfter = valid(healthData?.reliableAfter) ? healthData.reliableAfter : 10;
+      const staleAfterMs = valid(healthData?.staleAfterMs) ? healthData.staleAfterMs : 30 * 60_000;
+      const scored = valid(summary?.scored) ? summary.scored : 0;
+      return {
+        scored, reliableAfter,
+        reliable: scored >= reliableAfter,
+        idle: valid(summary?.idleMs) && summary.idleMs > staleAfterMs,
+      };
+    }
+    function latency(value, t) {
+      if (!valid(value)) return t('unavailable');
+      return value < 1000 ? t('milliseconds', { value: Math.round(value) }) : t('seconds', { value: (value / 1000).toFixed(1) });
+    }
+    const purposeLabel = (purpose, t) => Object.hasOwn(dictionaries.en, `purpose.${purpose}`) ? t(`purpose.${purpose}`) : purpose;
     // Total CPU is the average over every logical core (0–100%).
     const coreCount = (data) => valid(data?.host?.cpuCount) && data.host.cpuCount > 0 ? data.host.cpuCount
       : list(data?.cpu?.cores).length || null;
@@ -153,6 +215,17 @@ window.__ModuleLoader__.load({
       return valid(value) ? t('duration', {
         days: Math.floor(value / 86400), hours: Math.floor(value / 3600) % 24, minutes: Math.floor(value / 60) % 60,
       }) : t('unavailable');
+    }
+    // Compact age for idle notices: the largest one or two non-zero units, e.g. "2 h 5 min".
+    function ago(ms, t) {
+      if (!valid(ms)) return t('unavailable');
+      const minutes = Math.max(1, Math.floor(ms / 60000));
+      const days = Math.floor(minutes / 1440);
+      const hours = Math.floor(minutes / 60) % 24;
+      const parts = days ? [t('agoDays', { value: days }), hours && t('agoHours', { value: hours })]
+        : hours ? [t('agoHours', { value: hours }), minutes % 60 && t('agoMinutes', { value: minutes % 60 })]
+          : [t('agoMinutes', { value: minutes })];
+      return parts.filter(Boolean).join(' ');
     }
     function capacityLabel(item, t) {
       return typeof item.label === 'string' && item.label.trim() ? item.label : ['system', 'data', 'ceph'].includes(item.labelKey) ? t(`capacity.${item.labelKey}`) : item.path;
@@ -422,11 +495,11 @@ window.__ModuleLoader__.load({
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
-.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:2px;padding:2px 10px;white-space:nowrap;text-align:start}
+.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:0;padding:1px 10px;line-height:12px;white-space:nowrap;text-align:start}
 .dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}
 .dshr-pill b{font-weight:500;color:var(--dsw-alias-label-primary)}
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
-.dshr-pill .dshr-dot{grid-column:4;grid-row:1 / 3}
+.dshr-pill .dshr-dot{grid-column:4;grid-row:1 / 4}
 .dshr-dock .dshr-retry{padding:2px 8px}
 .dshr-mini{width:48px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
 .dshr-mini>i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
@@ -512,6 +585,24 @@ window.__ModuleLoader__.load({
 .dshr-cap[data-fresh=false] .dshr-fill{background:var(--dsw-alias-state-idle-primary)}
 .dshr-foot{margin-top:6px!important;color:var(--dsw-alias-label-secondary)}
 .dshr-empty{padding:6px 0;color:var(--dsw-alias-label-secondary)}
+.dshr-health{flex:1;display:flex;flex-direction:column;min-height:0}
+.dshr-health-sum{flex:none;max-width:45%;text-align:end}
+.dshr-models{flex:none;max-height:200px}
+.dshr-models .dshr-table{table-layout:fixed;min-width:480px}
+.dshr-models col.dshr-c-health{width:76px}.dshr-models col.dshr-c-count{width:64px}.dshr-models col.dshr-c-lat{width:80px}.dshr-models col.dshr-c-err{width:150px}
+.dshr-models td,.dshr-models th{overflow:hidden;text-overflow:ellipsis}
+.dshr-hdot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-inline-end:6px;vertical-align:middle;background:var(--dsw-alias-state-idle-primary)}
+.dshr-timeline{flex:1;display:flex;flex-direction:column;min-height:96px;margin-top:10px}
+.dshr-tl-head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 12px;color:var(--dsw-alias-label-secondary)}
+.dshr-tl-legend{display:inline-flex;gap:12px}
+.dshr-lg{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.dshr-lg>i{display:inline-block;width:8px;height:8px;border-radius:2px}
+.dshr-tl{display:block;flex:1;width:100%;min-height:56px;max-height:160px;margin-top:4px}
+.dshr-tl-ok{fill:var(--dsw-alias-state-success-primary);background:var(--dsw-alias-state-success-primary)}
+.dshr-tl-err{fill:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-state-error-primary)}
+.dshr-tl-other{fill:var(--dsw-alias-state-idle-primary);background:var(--dsw-alias-state-idle-primary)}
+.dshr-timeline[data-fresh=false] rect{fill:var(--dsw-alias-state-idle-primary)}.dshr-timeline[data-fresh=false] .dshr-lg>i{background:var(--dsw-alias-state-idle-primary)}
+.dshr-tl-axis{display:flex;justify-content:space-between;font-size:11px;margin-top:2px}
 .dshr-notes{grid-column:1/-1;padding:8px 16px;border-top:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary)}
 .dshr-notes summary{cursor:pointer}
 .dshr-notes ul{margin:4px 0 0;padding-inline-start:18px;overflow-wrap:anywhere}
@@ -524,7 +615,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -599,11 +690,11 @@ window.__ModuleLoader__.load({
           return React.useSyncExternalStore(localeSubscribe, localeSnapshot, localeSnapshot).active;
         }
         function useStore() { return React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot); }
-        function Bar({ value, label, fresh = true }) {
+        function Bar({ value, label, fresh = true, tone = usageTone, color = loadColor }) {
           const known = valid(value);
           return h('div', { className: 'dshr-bar', role: known ? 'meter' : 'img', 'aria-label': `${label}: ${percent(value, t)}`,
             ...(known ? { 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': clamp(value) } : {}),
-          }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? usageTone(value) : 'unknown', style: fillStyle(value, fresh) }));
+          }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? tone(value) : 'unknown', style: fillStyle(value, fresh, color) }));
         }
         function Spark({ state, series, label, ceiling }) {
           const endAt = hostNow(state);
@@ -614,8 +705,8 @@ window.__ModuleLoader__.load({
           series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-s2' : ''}`, d: sparkPath(state.history, key, maximum, endAt, interval(state.data)) })));
         }
         // swatch: undefined = none, 0 = primary series (solid), 1 = secondary series (dashed).
-        function Kv({ label, value, swatch }) {
-          return h('span', { className: 'dshr-kv' },
+        function Kv({ label, value, swatch, title }) {
+          return h('span', { className: 'dshr-kv', title },
             h('span', null, swatch !== undefined && h('i', { className: `dshr-sw${swatch ? ' dshr-s2' : ''}`, 'aria-hidden': true }), label),
             h('span', { className: 'dshr-mono' }, value));
         }
@@ -641,14 +732,26 @@ window.__ModuleLoader__.load({
           const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
           // Two symmetric rows: label | bar | right-aligned percent. Exact memory sizes live in the
           // panel and the tooltip, so the box stays small beside the Session title.
-          const row = (key, level) => [
+          const healthData = llmHealthOf(data);
+          const healthValue = healthData?.overall?.healthPercent;
+          const rating = healthRating(healthData);
+          // The bar stays grey until the rating is reliable and recent; the number itself is
+          // only dimmed when it is actually old (stale transport or a long idle period).
+          const modelFresh = status !== 'stale' && !!healthData && rating.reliable && !rating.idle;
+          const modelValueFresh = status !== 'stale' && !!healthData && !rating.idle;
+          const row = (key, level, isFresh = fresh(key), tone = usageTone, color = loadColor, valueFresh = isFresh) => [
             h('span', { className: 'dshr-pm-label', key: `${key}-label` }, t(key)),
-            h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': fresh(key) ? usageTone(level) : 'unknown', 'aria-hidden': true },
-              valid(level) && h('i', { style: fillStyle(level, fresh(key)) })),
-            h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !fresh(key) }, percent(level, t)),
+            h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': isFresh ? tone(level) : 'unknown', 'aria-hidden': true },
+              valid(level) && h('i', { style: fillStyle(level, isFresh, color) })),
+            h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !valueFresh }, percent(level, t)),
           ];
+          const healthTip = !healthData ? t('healthUnavailable')
+            : !(healthData.overall.attempts > 0) ? t('healthNone')
+            : [t('healthTooltip', { value: percent(healthValue, t), count: healthData.overall.attempts ?? 0 }),
+              valid(healthValue) && !rating.reliable && t('healthTipFew', { count: rating.scored }),
+              rating.idle && t('healthTipIdle', { duration: ago(healthData.overall.idleMs, t) })].filter(Boolean).join(' · ');
           const tooltip = state.dialogError ? t('errorDialog')
-            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`].join(' · ');
+            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`, healthTip].join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
             h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
               h('button', { type: 'button', className: 'dshr-pill', title: tooltip,
@@ -657,6 +760,8 @@ window.__ModuleLoader__.load({
               },
               row('cpu', cpuValue),
               row('memory', memoryValue),
+              // Success rate of provider attempts; "—" until enough attempts are scored.
+              row('model', healthValue, modelFresh, healthTone, healthColor, modelValueFresh),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
@@ -721,6 +826,95 @@ window.__ModuleLoader__.load({
             // One interface would only repeat the totals above.
             interfaces.length > 1 ? h(Table, { label: t('interfaces'), headers: ['interface', 'receive', 'transmit'], rows: interfaces.map((item) => [item.name, rate(item.receiveBytesPerSecond, t), rate(item.transmitBytesPerSecond, t)]) })
               : interfaces.length === 0 ? h('p', { className: 'dshr-empty' }, t('noInterfaces')) : null);
+        }
+        const failureText = (failure) => !failure ? null
+          : `${failure.code}${valid(failure.status) && !String(failure.code).startsWith('HTTP_') ? ` · HTTP ${failure.status}` : ''}`;
+        // Stacked per-minute bars: succeeded (bottom), provider errors, then attempts that are not scored.
+        function Timeline({ timeline, fresh, bucketMs }) {
+          const minutes = Math.round(timeline.length * (valid(bucketMs) ? bucketMs : 60000) / 60000);
+          const width = 600;
+          const height = 100;
+          const slot = width / timeline.length;
+          const other = (bucket) => (bucket.config ?? 0) + (bucket.refused ?? 0) + (bucket.aborted ?? 0);
+          const peak = Math.max(0, ...timeline.map((bucket) => (bucket.success ?? 0) + (bucket.failure ?? 0) + other(bucket)));
+          const scale = (height - 2) / Math.max(1, peak);
+          const sums = timeline.reduce((sum, bucket) => ({ success: sum.success + (bucket.success ?? 0), failure: sum.failure + (bucket.failure ?? 0), other: sum.other + other(bucket) }), { success: 0, failure: 0, other: 0 });
+          const rects = [];
+          timeline.forEach((bucket, index) => {
+            let y = height;
+            for (const [kind, count] of [['ok', bucket.success ?? 0], ['err', bucket.failure ?? 0], ['other', other(bucket)]]) {
+              if (!(count > 0)) continue;
+              // Keep single attempts visible, but never let the stack leave the chart.
+              const barHeight = Math.min(y, Math.max(1.5, count * scale));
+              if (!(barHeight > 0)) break;
+              y -= barHeight;
+              rects.push(h('rect', { key: `${index}-${kind}`, className: `dshr-tl-${kind}`, x: (index * slot + slot * 0.15).toFixed(1), y: y.toFixed(1), width: (slot * 0.7).toFixed(1), height: barHeight.toFixed(1) }));
+            }
+          });
+          const legend = (kind, key) => h('span', { className: 'dshr-lg', key }, h('i', { className: `dshr-tl-${kind}`, 'aria-hidden': true }), t(key));
+          return h('div', { className: 'dshr-timeline', 'data-fresh': fresh },
+            h('div', { className: 'dshr-tl-head' }, h('span', null, t('healthTimeline', { minutes })),
+              h('span', { className: 'dshr-tl-legend' }, legend('ok', 'health.success'), legend('err', 'health.failure'), legend('other', 'notScored'))),
+            h('svg', { className: 'dshr-tl', viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': t('timelineAria', { ...sums, minutes }) },
+              h('path', { className: 'dshr-spark-base', d: `M0,${height - 0.5}H${width}`, fill: 'none' }), rects),
+            h('div', { className: 'dshr-tl-axis dshr-muted' }, h('span', null, t('timelineStart', { minutes })),
+              peak > 0 && h('span', null, t('timelinePeak', { count: peak })), h('span', null, t('timelineEnd'))));
+        }
+        function ModelHealth({ state, locale }) {
+          const healthData = llmHealthOf(state.data);
+          const size = windowSize(healthData);
+          if (!healthData) {
+            return h(Section, { title: t('modelHealth'), className: 'dshr-health' }, h('p', { className: 'dshr-empty' }, t(state.data ? 'healthUnavailable' : 'statusLoading')));
+          }
+          const overall = healthData.overall;
+          const value = overall.healthPercent;
+          const rating = healthRating(healthData);
+          const fresh = health(state) !== 'stale';
+          const models = list(healthData.models);
+          const purposes = list(healthData.purposes);
+          const timeline = list(healthData.timeline);
+          const attempted = overall.attempts > 0;
+          // The counts below already say how many succeeded; only explain a missing rating.
+          const summary = !attempted ? t('healthNone')
+            : !valid(value) ? t('healthInsufficient')
+              : rating.idle ? t('healthIdle', { duration: ago(overall.idleMs, t) })
+                : !rating.reliable ? t('healthFew', { count: rating.scored, min: rating.reliableAfter }) : null;
+          const windowLabel = t((overall.attempts ?? 0) < size ? 'healthWindowPartial' : 'healthWindow', { count: overall.attempts ?? 0, size });
+          // A single chat-only purpose would just repeat the headline.
+          const showPurposes = purposes.length > 1 || (purposes.length === 1 && purposes[0].purpose !== 'chat');
+          const healthCell = (item) => {
+            const itemRating = healthRating(healthData, item);
+            const coloured = fresh && itemRating.reliable && !itemRating.idle;
+            return h('td', { className: 'dshr-num dshr-mono' },
+              valid(item.healthPercent) && h('i', { className: 'dshr-hdot', 'aria-hidden': true, style: coloured ? { backgroundColor: healthColor(item.healthPercent) } : undefined }),
+              percent(item.healthPercent, t));
+          };
+          return h(Section, { title: t('modelHealth'), className: 'dshr-health', aside: windowLabel, asideTitle: t('healthFormula', { size }) },
+            h('div', { className: 'dshr-lead' },
+              h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(value) ? 'known' : 'unknown' }, percent(value, t)),
+              h(Bar, { value, label: t('modelHealth'), fresh: fresh && rating.reliable && !rating.idle, tone: healthTone, color: healthColor }),
+              summary && h('span', { className: 'dshr-muted dshr-health-sum' }, summary)),
+            attempted && h('div', { className: 'dshr-kvs' },
+              ['success', 'failure', 'config', 'refused', 'aborted'].map((kind) => h(Kv, { key: kind, label: t(`health.${kind}`), value: valid(overall[kind]) ? overall[kind] : 0 })),
+              h(Kv, { label: t('latency'), title: t('latencyTitle'), value: `${latency(overall.p50Ms, t)} / ${latency(overall.p95Ms, t)}` }),
+              valid(overall.since) && h(Kv, { label: t('windowSince'), value: time(overall.since, locale, t) }),
+              overall.lastFailure && h(Kv, { label: t('lastError'), value: t('lastErrorValue', { code: failureText(overall.lastFailure), time: time(overall.lastFailure.at, locale, t) }) })),
+            models.length ? h('div', { className: 'dshr-scroll dshr-models', tabIndex: 0, role: 'region', 'aria-label': t('perModel') }, h('table', { className: 'dshr-table' },
+              h('colgroup', null, h('col', null), h('col', { className: 'dshr-c-health' }), h('col', { className: 'dshr-c-count' }), h('col', { className: 'dshr-c-count' }), h('col', { className: 'dshr-c-lat' }), h('col', { className: 'dshr-c-err' })),
+              h('thead', null, h('tr', null, ['modelCol', 'healthCol', 'attempts', 'errorsCol', 'p95', 'lastError'].map((key, index) => h('th', { key, scope: 'col', className: index ? 'dshr-num' : '', title: key === 'errorsCol' ? t('health.failure') : key === 'attempts' ? t('attemptsTitle', { size }) : undefined }, t(key))))),
+              h('tbody', null, models.map((item) => h('tr', { key: `${item.provider}/${item.model}` },
+                h('td', { className: 'dshr-mono', title: [`${item.provider}/${item.model}`, (Array.isArray(item.purposes) ? item.purposes : []).filter((purpose) => typeof purpose === 'string').map((purpose) => purposeLabel(purpose, t)).join(' · ')].filter(Boolean).join('\n') },
+                  h('span', { className: 'dshr-muted' }, `${item.provider}/`), item.model),
+                healthCell(item),
+                h('td', { className: 'dshr-num dshr-mono' }, item.attempts ?? 0),
+                h('td', { className: 'dshr-num dshr-mono' }, item.failure ?? 0),
+                h('td', { className: 'dshr-num dshr-mono' }, latency(item.p95Ms, t)),
+                h('td', { className: 'dshr-num dshr-mono dshr-muted', title: item.lastFailure ? t('lastErrorValue', { code: failureText(item.lastFailure), time: time(item.lastFailure.at, locale, t) }) : undefined }, failureText(item.lastFailure) ?? t('unavailable')))))))
+              : (state.detailPending || attempted) && h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noModels')),
+            showPurposes && h('div', { className: 'dshr-kvs' }, h('span', { className: 'dshr-muted' }, t('byPurpose')),
+              purposes.map((item) => h(Kv, { key: item.purpose, label: purposeLabel(item.purpose, t), value: t('purposeValue', { health: percent(item.healthPercent, t), count: item.attempts ?? 0 }) }))),
+            timeline.length > 0 && h(Timeline, { timeline, fresh, bucketMs: healthData.bucketMs }),
+            h('p', { className: 'dshr-foot' }, t('healthNote', { size, time: time(healthData.trackingSince, locale, t) })));
         }
         function Capacities({ state, locale }) {
           const capacities = list(state.data?.capacities);
@@ -829,7 +1023,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dshr-close', ref: closeRef, 'aria-label': t('close'), title: t('close'), onClick: () => store.setOpen(false) }, h('span', { 'aria-hidden': true }, '×'))),
             notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} ${notice}` : notice),
             state.open && h('div', { className: 'dshr-body', tabIndex: 0, role: 'region', 'aria-label': t('title') },
-              h('div', { className: 'dshr-col' }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
+              h('div', { className: 'dshr-col' }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state }), h(ModelHealth, { state, locale })),
               h('div', { className: 'dshr-col dshr-side' }, h(Capacities, { state, locale }), h(Processes, { state, locale })),
               list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
                 h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`)))))));

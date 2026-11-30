@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, healthTone, healthColor, llmHealthOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -49,9 +49,12 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
   assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-mini>i,\.dshr-fill\{transition:none\}\}/);
 });
 
-test('header box shows only CPU and memory as two symmetric percentage rows', () => {
+test('header box shows CPU, memory and model health as three symmetric percentage rows', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /row\('cpu', cpuValue\),\s*row\('memory', memoryValue\),/);
+  assert.match(dock, /row\('cpu', cpuValue\),\s*row\('memory', memoryValue\),\s*\/\/[^\n]*\n\s*row\('model', healthValue, modelFresh, healthTone, healthColor, modelValueFresh\),/);
+  // Three rows stay compact so the header grows as little as possible.
+  assert.match(dockCss, /\.dshr-pill\{[^}]*row-gap:0;padding:1px 10px;line-height:12px/);
+  assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:4;grid-row:1 \/ 4\}/);
   assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
   // Exact memory sizes are available on hover, not printed in the box.
   assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(data\?\.memory, t\)\}`/);
@@ -74,4 +77,49 @@ test('colour encodes data only: tone fills, never coloured value text', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
+});
+
+test('model health colour runs the other way: high is green, low is red, unknown has no colour', () => {
+  const S = 'var(--dsw-alias-state-success-primary)';
+  const W = 'var(--dsw-alias-state-warn-primary)';
+  const E = 'var(--dsw-alias-state-error-primary)';
+  assert.equal(healthColor(null), undefined);
+  assert.equal(healthColor(100), S);
+  assert.equal(healthColor(98), S);
+  assert.equal(healthColor(94), `color-mix(in srgb, ${W} 50.0%, ${S})`);
+  assert.equal(healthColor(82.5), `color-mix(in srgb, ${E} 50.0%, ${W})`);
+  assert.equal(healthColor(75), E);
+  assert.equal(healthColor(0), E);
+  assert.equal(healthTone(null), 'unknown');
+  assert.equal(healthTone(99), 'normal');
+  assert.equal(healthTone(90), 'elevated');
+  assert.equal(healthTone(50), 'critical');
+});
+
+test('model health tolerates hosts without the field and formats latency', () => {
+  assert.equal(llmHealthOf({}), null);
+  assert.equal(llmHealthOf({ llmHealth: null }), null);
+  assert.ok(llmHealthOf({ llmHealth: { overall: {} } }));
+  assert.equal(latency(null, t), '—');
+  assert.equal(latency(420.4, t), '420 ms');
+  assert.equal(latency(2345, t), '2.3 s');
+  assert.match(dictionaries.zh.model, /^模型$/);
+});
+
+test('model health is coloured only once it has enough samples and recent activity', () => {
+  const data = { reliableAfter: 10, staleAfterMs: 30 * 60_000 };
+  assert.deepEqual({ ...healthRating({ ...data, overall: { scored: 2, idleMs: 0 } }) }, { scored: 2, reliableAfter: 10, reliable: false, idle: false });
+  assert.equal(healthRating({ ...data, overall: { scored: 10, idleMs: 0 } }).reliable, true);
+  assert.equal(healthRating({ ...data, overall: { scored: 40, idleMs: 31 * 60_000 } }).idle, true);
+  assert.equal(healthRating(data, { scored: 12 }).reliable, true, 'per-model rows use their own sample count');
+  // Older hosts without the fields fall back to the same defaults.
+  assert.equal(healthRating({ overall: { scored: 9 } }).reliable, false);
+  assert.equal(healthRating(null).reliable, false);
+  assert.equal(healthRating(data, { scored: 50, idleMs: 2 * 60 * 60_000 }).idle, true, 'per-model rows go grey when idle too');
+  assert.equal(ago(45 * 60_000, t), '45 min');
+  assert.equal(ago(2 * 60 * 60_000, t), '2 h');
+  assert.equal(ago(125 * 60_000, t), '2 h 5 min');
+  assert.equal(ago(26 * 60 * 60_000, t), '1 d 2 h');
+  assert.equal(ago(10_000, t), '1 min');
+  assert.match(dock, /modelFresh = status !== 'stale' && !!healthData && rating\.reliable && !rating\.idle/);
 });

@@ -1,6 +1,6 @@
 {
   "name": "@caminowang/dsh-resource-monitor",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Lightweight Linux resource monitor for DSH: live status strip, resource dashboard, disk capacity and top processes.",
   "private": true,
   "type": "module",

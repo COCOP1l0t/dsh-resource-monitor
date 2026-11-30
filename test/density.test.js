@@ -69,8 +69,9 @@ test('capacity keeps last complete values during refresh and shows full paths wi
   assert.match(capacity, /const hasCapacity = valid\(item\.totalBytes\)/);
   assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);
   for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(capacity.includes(key), key);
-  // Only process cells may truncate (full text kept in title); storage paths always wrap.
-  assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td']);
+  // Only process and model cells may truncate (full text kept in title); storage paths always wrap.
+  assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td', '.dshr-models td,.dshr-models th']);
+  assert.match(section('ModelHealth', 'Capacities'), /title: \[`\$\{item\.provider\}\/\$\{item\.model\}`/);
   assert.match(section('Processes', 'Overlay'), /title: item\.name/);
   assert.match(rule('.dshr-cap-name'), /overflow-wrap:anywhere/);
 });
@@ -84,4 +85,17 @@ test('native dialog, keyboard scroll and theme-only colours remain intact', () =
   assert.match(source, /className: 'dshr-scroll', tabIndex: 0, role: 'region'/);
   assert.match(source, /dialog\.showModal\(\)/);
   assert.doesNotMatch(panel, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(/i);
+});
+
+test('model health fills the bottom of the left column with hairline content, not a card', () => {
+  assert.match(source, /className: 'dshr-col' \}, h\(Cpu, \{ state \}\), h\(Memory, \{ state \}\), h\(Disk, \{ state \}\), h\(Network, \{ state \}\), h\(ModelHealth, \{ state, locale \}\)\)/);
+  assert.match(rule('.dshr-health'), /flex:1;display:flex;flex-direction:column/);
+  assert.match(rule('.dshr-timeline'), /flex:1/);
+  assert.match(rule('.dshr-tl'), /flex:1/);
+  const health = section('ModelHealth', 'Capacities');
+  for (const key of ['healthInsufficient', 'healthNone', 'healthUnavailable', 'healthNote', 'healthFormula', 'lastError', 'byPurpose', 'perModel']) assert.ok(health.includes(key), key);
+  assert.doesNotMatch(health, /brand-primary/);
+  // Stacked minute bars are clamped inside the chart and the chart cannot grow without bound.
+  assert.match(source, /Math\.min\(y, Math\.max\(1\.5, count \* scale\)\)/);
+  assert.match(rule('.dshr-tl'), /max-height:160px/);
 });
