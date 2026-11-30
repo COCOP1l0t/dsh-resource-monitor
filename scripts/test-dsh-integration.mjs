@@ -38,10 +38,27 @@ try {
   assert.ok(second.capacities.length > 0);
   assert.ok(second.capacities.every(item => item.status === 'ok'));
   console.log(JSON.stringify({check:'DSH second interval and asynchronous capacity', cpuPercent:second.cpu.percent, processes:second.processes.total, capacityStatuses:second.capacities.map(item=>({fsType:item.fsType,status:item.status})), status:'passed'}));
+  // Model health: drive the real Cordis waterfall the way LlmRuntime.stream does.
+  async function* provider(reason) { yield { type: 'text-delta', text: 'ok' }; yield { type: 'finish', reason }; }
+  const attempt = async (reason, purpose) => {
+    const chunks = [];
+    for await (const chunk of ctx.waterfall(ctx, 'llm/stream', { provider: 'it', model: 'm', purpose }, () => provider(reason))) chunks.push(chunk);
+    assert.equal(chunks.length, 2);
+  };
+  for (let i = 0; i < 4; i += 1) await attempt({ kind: 'stop' });
+  await attempt({ kind: 'error', failure: { message: 'busy', code: 'RATE_LIMIT', status: 429 } });
+  await attempt({ kind: 'stop' }, 'session-title');
+  const healthView = (await (await handler.fetch(detailRequest(), connection.browserPeer)).json()).llmHealth;
+  assert.equal(healthView.overall.scored, 5);
+  assert.equal(healthView.overall.healthPercent, 80);
+  assert.equal(healthView.models[0].attempts, 6);
+  console.log(JSON.stringify({ check: 'DSH llm/stream waterfall observed by model health', healthPercent: healthView.overall.healthPercent, status: 'passed' }));
   const forbidden = await handler.fetch(req(), { principal: { kind: 'guest' } });
   assert.equal(forbidden.status, 403);
   await plugin.dispose();
   assert.equal((await handler.fetch(req(), connection.browserPeer)).status, 404);
+  // The listener is gone with the plugin: the stream still flows, nothing is recorded.
+  await attempt({ kind: 'stop' });
   const again = await ctx.plugin({ name: 'resource-monitor-integration-2', inject: ['connection'], apply }, Config({}));
   assert.equal((await handler.fetch(req(), connection.browserPeer)).status, 200);
   await again.dispose();

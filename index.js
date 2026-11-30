@@ -1,5 +1,6 @@
 import Schema from '@deepseek-ai/schemastery';
 import { createCollector } from './host/collector.js';
+import { createLlmHealth } from './host/llm-health.js';
 
 export const name = 'caminowang-resource-monitor';
 export const inject = ['connection'];
@@ -14,13 +15,14 @@ export const Config = Schema.object({
     path: Schema.string().pattern(/^\//).required(),
     label: Schema.string(),
   })).default([]),
+  modelHealthWindowSize: Schema.number().min(10).max(500).step(1).default(100),
 });
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
 const reply = (body, status = 200) => Response.json(body, { status, headers });
 
 /** The UI and read-only diagnostics use exactly the same snapshot operation. */
-export function createSnapshotRoute(collector, settings) {
+export function createSnapshotRoute(collector, settings, health = null) {
   let disposed = false;
   return {
     dispose() { disposed = true; },
@@ -45,7 +47,10 @@ export function createSnapshotRoute(collector, settings) {
         const snapshot = await collector.snapshot({ detail: detail === '1', sort, ...(pidText !== null ? { pid: Number(pidText) } : {}) });
         if (disposed) return reply({ error: 'Monitor is stopped' }, 503);
         if (request.signal.aborted) return reply({ error: 'Request cancelled' }, 499);
-        return reply({ ...snapshot, settings });
+        // Model health is computed from in-memory counters; a failure there never hides host data.
+        let llmHealth = null;
+        try { llmHealth = health?.snapshot({ detail: detail === '1' }) ?? null; } catch { llmHealth = null; }
+        return reply({ ...snapshot, llmHealth, settings });
       } catch {
         return reply({ error: 'Resource sampling unavailable' }, 503);
       }
@@ -58,8 +63,14 @@ export function apply(ctx, config = {}) {
   if (process.platform !== 'linux') throw new Error('Resource monitor currently supports Linux hosts only.');
   const collector = createCollector(options);
   const settings = { sampleIntervalMs: options.sampleIntervalMs, capacityIntervalMs: options.capacityIntervalMs };
-  const route = createSnapshotRoute(collector, settings);
-  ctx.effect(() => () => { route.dispose(); return collector.dispose(); });
+  const health = createLlmHealth({ windowSize: options.modelHealthWindowSize });
+  const route = createSnapshotRoute(collector, settings, health);
+  ctx.effect(() => () => { route.dispose(); health.dispose(); return collector.dispose(); });
+  // Passive observer of every provider attempt; it always returns next() and keeps no request data.
+  // `global` counts attempts from isolated agent contexts too. No `prepend`: sitting after the
+  // built-in listeners keeps the measurement close to the adapter (e.g. latency excludes the
+  // checkpoint flush that dsh-session-checkpoint-policy performs before each request).
+  ctx.on('llm/stream', health.listener, { global: true });
   // Connection authenticates HTTP requests and denies non-owner Peers for exact routes.
   ctx.connection.fetch.register({ path: SNAPSHOT_PATH, methods: ['GET'], requestBody: 'buffered', fetch: request => route.fetch(request) });
 
