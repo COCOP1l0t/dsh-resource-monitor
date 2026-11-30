@@ -531,9 +531,9 @@ window.__ModuleLoader__.load({
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
-.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:0;padding:1px 10px;line-height:12px;white-space:nowrap;text-align:start}
+.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:3px;padding:2px 10px;line-height:11px;white-space:nowrap;text-align:start}
 .dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}
-.dshr-pill b{font-weight:500;color:var(--dsw-alias-label-primary)}
+.dshr-pill b{font-weight:500;font-size:10px;color:var(--dsw-alias-label-primary)}
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
 .dshr-pill .dshr-dot{grid-column:4;grid-row:1 / 4}
 .dshr-dock .dshr-retry{padding:2px 8px}

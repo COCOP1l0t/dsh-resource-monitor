@@ -53,7 +53,7 @@ test('header box shows CPU, memory and model health as three symmetric percentag
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
   assert.match(dock, /row\('cpu', cpuValue\),\s*row\('memory', memoryValue\),\s*\/\/[^\n]*\n\s*row\('model', healthValue, modelFresh, healthTone, healthColor, modelValueFresh\),/);
   // Three rows stay compact so the header grows as little as possible.
-  assert.match(dockCss, /\.dshr-pill\{[^}]*row-gap:0;padding:1px 10px;line-height:12px/);
+  assert.match(dockCss, /\.dshr-pill\{[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
   assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:4;grid-row:1 \/ 4\}/);
   assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
   // Exact memory sizes are available on hover, not printed in the box.
@@ -76,6 +76,8 @@ test('panel labels total CPU as the average of all cores', () => {
 test('colour encodes data only: tone fills, never coloured value text', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
+  // Values read one size below their labels so three rows breathe in the header.
+  assert.match(dockCss, /\.dshr-pill b\{font-weight:500;font-size:10px;/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
 });
 
