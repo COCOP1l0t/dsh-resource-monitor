@@ -174,11 +174,15 @@ test('native overlay dialog has title, Escape, backdrop guard, focus containment
 
 test('styles use only the approved host aliases and no literal colors', () => {
   const css = source.slice(source.indexOf('const DOCK_CSS'), source.indexOf('    return {\n      inject:'));
-  const permitted = new Set(['bg-base', 'bg-layer-1', 'bg-layer-2', 'bg-overlay', 'border-l1', 'border-l2',
+  const permitted = new Set(['bg-base', 'bg-layer-1', 'bg-layer-2', 'bg-mask-2', 'border-l1', 'border-l2',
     'brand-primary', 'label-primary', 'label-secondary', 'state-error-primary', 'state-idle-primary', 'state-success-primary', 'state-warn-primary']);
   for (const match of css.matchAll(/--dsw-alias-([a-z0-9-]+)/g)) assert.ok(permitted.has(match[1]), match[0]);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|:\s*(?:white|black|red|blue|green|gray|grey)\s*[;}]/i);
-  assert.match(css, /\.dshr-dialog::backdrop\{background:var\(--dsw-alias-bg-overlay\)/);
+  // The opaque bg-overlay surface would grey out the whole page; the scrim is a light mask.
+  assert.match(css, /\.dshr-dialog::backdrop\{background:var\(--dsw-alias-bg-mask-2\)/);
+  assert.doesNotMatch(css, /bg-overlay/);
+  assert.match(css, /\.dshr-dialog\{box-shadow:var\(--dsw-elevation-prominent,none\)\}/);
+  assert.match(css, /prefers-reduced-motion:reduce\)\{\.dshr-dialog\[open\],\.dshr-dialog::backdrop\{animation:none\}/);
   assert.match(css, /\.dshr-dialog\{[^}]*pointer-events:auto/);
   assert.match(css, /\.dshr-dialog::backdrop\{[^}]*pointer-events:auto/);
 });

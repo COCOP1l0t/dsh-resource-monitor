@@ -555,8 +555,14 @@ window.__ModuleLoader__.load({
 `;
     const PANEL_CSS = `
 .dshr-dialog{pointer-events:auto;box-sizing:border-box;width:min(1100px,calc(100vw - 32px));max-width:none;height:min(820px,calc(100dvh - 48px));max-height:calc(100dvh - 48px);padding:0;margin:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:1.45;overflow:hidden}
-.dshr-dialog[open]{display:flex;flex-direction:column}
-.dshr-dialog::backdrop{background:var(--dsw-alias-bg-overlay);pointer-events:auto}
+.dshr-dialog{box-shadow:var(--dsw-elevation-prominent,none)}
+.dshr-dialog[open]{display:flex;flex-direction:column;animation:dshr-pop .14s ease-out}
+/* A light translucent scrim keeps the conversation visible behind the panel (the opaque overlay
+   surface colour would paint the whole page grey); the panel's shadow and border separate it. */
+.dshr-dialog::backdrop{background:var(--dsw-alias-bg-mask-2);pointer-events:auto;animation:dshr-fade .14s ease-out}
+@keyframes dshr-pop{from{opacity:0;transform:translateY(4px) scale(.99)}}
+@keyframes dshr-fade{from{opacity:0}}
+@media(prefers-reduced-motion:reduce){.dshr-dialog[open],.dshr-dialog::backdrop{animation:none}}
 .dshr-dialog *{box-sizing:border-box}
 .dshr-dialog h1,.dshr-dialog h2,.dshr-dialog p{margin:0}
 .dshr-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:transparent;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;cursor:pointer;padding:2px 10px;min-height:26px}
@@ -741,7 +747,7 @@ window.__ModuleLoader__.load({
                   computedStyle: { pointerEvents: style.pointerEvents, display: style.display, color: style.color,
                     backgroundColor: style.backgroundColor, borderColor: style.borderColor },
                   backdropStyle: { pointerEvents: backdrop.pointerEvents, backgroundColor: backdrop.backgroundColor },
-                  themeTokens: Object.fromEntries(['bg-base', 'bg-layer-1', 'bg-overlay', 'border-l2', 'brand-primary', 'label-primary', 'label-secondary']
+                  themeTokens: Object.fromEntries(['bg-base', 'bg-layer-1', 'bg-mask-2', 'border-l2', 'brand-primary', 'label-primary', 'label-secondary']
                     .map((name) => [name, style.getPropertyValue(`--dsw-alias-${name}`).trim()])),
                 };
               }),
