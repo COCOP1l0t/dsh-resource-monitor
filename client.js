@@ -205,6 +205,12 @@ window.__ModuleLoader__.load({
       if (v > 75) return mix(ERROR, WARN, 90, 75);
       return ERROR;
     }
+    // Status colour for text: blended with the text colour, which lightens it on dark themes
+    // and darkens it on light ones, so small coloured digits stay readable on both.
+    const textColor = (color) => color && `color-mix(in srgb, ${color} 75%, var(--dsw-alias-label-primary))`;
+    // The header health figure covers one minute: colour it only once the minute holds enough
+    // scored attempts; fewer stays in the plain text colour.
+    const HEADER_HEALTH_MIN_SCORED = 5;
     // Inline style for a meter fill; stale data keeps the CSS idle grey.
     const fillStyle = (value, fresh, color = loadColor) => ({ width: `${clamp(value).toFixed(1)}%`, ...(fresh ? { backgroundColor: color(value) } : {}) });
     // Host snapshots without the field (older Host, or no LLM service) report null.
@@ -539,12 +545,12 @@ window.__ModuleLoader__.load({
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
 .dshr-pill{display:grid;grid-template-columns:auto 6ch auto 6ch;align-items:baseline;column-gap:6px;row-gap:3px;padding:2px 10px;line-height:11px;white-space:nowrap;text-align:start}
 .dshr-pm-value{text-align:end}.dshr-pm-label:nth-child(4n+3){margin-inline-start:4px}
-.dshr-pill b{font-weight:500;font-size:10px;color:var(--dsw-alias-label-primary)}
+.dshr-pill b{font-weight:600;font-size:10px;color:var(--dsw-alias-label-primary);transition:color .4s ease}
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
 .dshr-pill .dshr-dot{grid-column:5;grid-row:1 / 3;align-self:center}
 .dshr-dock .dshr-retry{padding:2px 8px}
 .dshr-fill{transition:width .4s ease,background-color .4s ease}
-@media(prefers-reduced-motion:reduce){.dshr-fill{transition:none}}
+@media(prefers-reduced-motion:reduce){.dshr-fill,.dshr-pill b{transition:none}}
 .dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 .dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
 .dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
@@ -685,7 +691,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, textColor, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -808,10 +814,14 @@ window.__ModuleLoader__.load({
           const recent = recentOf(llmHealthOf(data));
           const recentFresh = status !== 'stale' && !!recent;
           const rpm = valid(recent?.requests) ? String(recent.requests) : t('unavailable');
-          const cell = (key, label, value, isFresh) => [
+          // stale: out-of-date data (grey). color: status colour, or none for plain white, which also
+          // covers missing values and too few samples.
+          const cell = (key, label, value, stale, color) => [
             h('span', { className: 'dshr-pm-label', key: `${key}-label` }, label),
-            h('b', { className: 'dshr-mono dshr-pm-value', key: `${key}-value`, 'data-stale': !isFresh }, value),
+            h('b', { className: 'dshr-mono dshr-pm-value', key: `${key}-value`, 'data-stale': stale,
+              style: !stale && color ? { color: textColor(color) } : undefined }, value),
           ];
+          const healthColored = valid(recent?.healthPercent) && valid(recent?.scored) && recent.scored >= HEADER_HEALTH_MIN_SCORED;
           const recentTip = !recent ? `${t('modelHealth')} ${t('healthUnavailable')}`
             : t('recentTooltip', { requests: recent.requests ?? 0, health: percent(recent.healthPercent, t), success: recent.success ?? 0, scored: recent.scored ?? 0 });
           const tooltip = state.dialogError ? t('errorDialog')
@@ -822,11 +832,12 @@ window.__ModuleLoader__.load({
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
               },
-              cell('cpu', t('cpu'), percent(cpuValue, t), fresh('cpu')),
-              cell('memory', t('memory'), percent(memoryValue, t), fresh('memory')),
-              cell('rpm', t('rpm'), rpm, recentFresh),
-              // Success ÷ (success + provider errors) in the last minute; "—" when none finished.
-              cell('health', t('healthShort'), percent(recent?.healthPercent, t), recentFresh && valid(recent.healthPercent)),
+              // CPU and memory: higher is redder. RPM has no good or bad, so it stays plain.
+              cell('cpu', t('cpu'), percent(cpuValue, t), !fresh('cpu'), loadColor(cpuValue)),
+              cell('memory', t('memory'), percent(memoryValue, t), !fresh('memory'), loadColor(memoryValue)),
+              cell('rpm', t('rpm'), rpm, !recentFresh),
+              // Success ÷ (success + provider errors) in the last minute; higher is greener.
+              cell('health', t('healthShort'), percent(recent?.healthPercent, t), !recentFresh, healthColored ? healthColor(recent.healthPercent) : undefined),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));

@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, textColor, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -46,12 +46,12 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
   // Panel meters share one fill style, and changes animate; the header box has no meters.
   assert.equal((source.match(/style: fillStyle\(/g) || []).length, 1);
   assert.match(dockCss, /\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
-  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill\{transition:none\}\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\}/);
 });
 
 test('header box shows CPU and memory, then model RPM and health, as a two-by-two grid of numbers', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), fresh\('cpu'\)\),\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\), fresh\('memory'\)\),\s*cell\('rpm', t\('rpm'\), rpm, recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\)/);
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\)[^\n]*\n\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\)[^\n]*\n\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\)/);
   // No bars: label | value | label | value, two compact rows.
   assert.doesNotMatch(source, /dshr-mini|dshr-pm-pct/);
   assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 6ch auto 6ch;[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
@@ -69,12 +69,13 @@ test('header box shows CPU and memory, then model RPM and health, as a two-by-tw
   assert.doesNotMatch(dockCss, /position:fixed|position:absolute|dshr-pm-total/);
 });
 
-test('one-minute figures tolerate older Hosts and dim when idle or stale', () => {
+test('one-minute figures tolerate older Hosts; only stale data dims, a missing rating stays plain', () => {
   assert.equal(recentOf(null), null);
   assert.equal(recentOf({ overall: {} }), null);
   assert.deepEqual({ ...recentOf({ overall: {}, recent: { requests: 3 } }) }, { requests: 3 });
-  // Without a rating in the last minute the health value is "—" and dimmed.
-  assert.match(dock, /recentFresh && valid\(recent\.healthPercent\)/);
+  // Without a rating in the last minute the health value is "—" in the plain text colour;
+  // only out-of-date data turns grey.
+  assert.match(dock, /cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\), !recentFresh,/);
   assert.match(dock, /const recentFresh = status !== 'stale' && !!recent;/);
 });
 
@@ -84,11 +85,11 @@ test('panel labels total CPU as the average of all cores', () => {
   assert.match(source, /coreCount\(state\.data\) && h\('span'/);
 });
 
-test('colour encodes data only: tone fills, never coloured value text', () => {
+test('status colour comes from theme tokens; value text defaults to the text colour', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
   // Values read one size below their labels so the rows breathe in the header.
-  assert.match(dockCss, /\.dshr-pill b\{font-weight:500;font-size:10px;/);
+  assert.match(dockCss, /\.dshr-pill b\{font-weight:600;font-size:10px;/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
 });
 
@@ -153,4 +154,21 @@ test('model health notes are terse key-value tokens', () => {
   assert.equal(dictionaries.en.healthNote, 'Window {size}/row · since {time}');
   assert.doesNotMatch(source, /cpuWaiting|healthTipFew|healthTipIdle/);
   assert.match(source, /`\$\{t\('statusStale'\)\} · \$\{notice\}`/);
+});
+
+test('header numbers carry status colour: load reddens, health greens, RPM and incomplete stay plain', () => {
+  // CPU and memory use the load scale; health uses the inverse scale; RPM gets no colour.
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), loadColor\(cpuValue\)\)/);
+  assert.match(dock, /cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), loadColor\(memoryValue\)\)/);
+  assert.match(dock, /cell\('rpm', t\('rpm'\), rpm, !recentFresh\),/);
+  assert.match(dock, /healthColored \? healthColor\(recent\.healthPercent\) : undefined/);
+  // Health is coloured only with enough scored attempts in the minute; otherwise plain white.
+  assert.match(source, /const HEADER_HEALTH_MIN_SCORED = 5;/);
+  assert.match(dock, /recent\.scored >= HEADER_HEALTH_MIN_SCORED/);
+  // Stale values keep the grey rule and never receive an inline colour.
+  assert.match(dock, /style: !stale && color \? \{ color: textColor\(color\) \} : undefined/);
+  // Colour is blended with the text colour so it reads on light and dark themes.
+  assert.equal(textColor('var(--x)'), 'color-mix(in srgb, var(--x) 75%, var(--dsw-alias-label-primary))');
+  assert.equal(textColor(undefined), undefined);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\}/);
 });
