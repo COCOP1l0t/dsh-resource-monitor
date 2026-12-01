@@ -231,3 +231,37 @@ test('purpose scopes are bounded too', () => {
   for (const purpose of ['chat', 'compaction', 'session-title']) health.record({ provider: 'p', model: 'm', purpose, startedAt: clock }, { kind: 'stop' });
   assert.deepEqual(health.snapshot({ detail: true }).purposes.map(item => item.purpose), ['session-title', 'compaction']);
 });
+
+test('the one-minute window counts requests sent and the success rate of every purpose', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const run = (reason, purpose = 'chat') => drain(health.listener({ provider: 'p', model: 'm', purpose }, () => stream([finish(reason)])));
+  assert.deepEqual(health.snapshot().recent, { windowMs: 60_000, requests: 0, finished: 0, success: 0, failure: 0, config: 0, refused: 0, aborted: 0, scored: 0, healthPercent: null });
+  await run({ kind: 'stop' });
+  clock += 10_000;
+  await run(fail('RATE_LIMIT'));
+  await run({ kind: 'stop' }, 'session-title');
+  await run(fail('AUTH'), 'compaction');
+  let recent = health.snapshot().recent;
+  assert.equal(recent.requests, 4, 'every purpose and every outcome is a request sent');
+  assert.equal(recent.scored, 3);
+  assert.ok(Math.abs(recent.healthPercent - 200 / 3) < 1e-9);
+  // A request still streaming is already sent but not yet finished.
+  const iterator = health.listener({ provider: 'p', model: 'm' }, () => stream([text, finish({ kind: 'stop' })]))[Symbol.asyncIterator]();
+  recent = health.snapshot().recent;
+  assert.deepEqual([recent.requests, recent.finished], [5, 4]);
+  await iterator.next(); await iterator.next();
+  // The first request ages out of the minute; the rest remain.
+  clock = 60_000;
+  recent = health.snapshot().recent;
+  assert.deepEqual([recent.requests, recent.finished, recent.success, recent.failure], [4, 4, 2, 1]);
+  clock = 200_000;
+  recent = health.snapshot().recent;
+  assert.deepEqual([recent.requests, recent.scored, recent.healthPercent], [0, 0, null], 'an idle minute has no rating');
+});
+
+test('the one-minute window stays bounded under a request flood', () => {
+  const health = createLlmHealth({ now: () => 0, recentCap: 5 });
+  for (let i = 0; i < 20; i += 1) health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, { kind: 'stop' });
+  assert.equal(health.snapshot().recent.finished, 5);
+});

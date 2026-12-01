@@ -51,6 +51,8 @@ window.__ModuleLoader__.load({
         'state.R': 'running', 'state.S': 'sleeping', 'state.D': 'I/O wait', 'state.Z': 'zombie', 'state.T': 'stopped', 'state.t': 'traced', 'state.I': 'idle', 'state.X': 'dead',
         overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag: resize · Double-click: reset',
         model: 'Model', modelHealth: 'Model health', healthWindow: 'Last {count}', healthWindowPartial: 'Last {count}/{size}',
+        rpm: 'RPM', healthShort: 'Health', recentMinute: 'Last 1 min', recentValue: '{requests} req · health {health}',
+        recentTooltip: 'Last 1 min: {requests} requests · health {health} ({success}/{scored})',
         healthTooltip: 'Model health {value} · last {count}', agoDays: '{value} d', agoHours: '{value} h', agoMinutes: '{value} min',
         healthInsufficient: 'No scored attempts',
         healthNone: 'No requests', healthFew: 'Scored {count}/{min}', healthIdle: 'Idle {duration}', healthUnavailable: 'Unavailable',
@@ -109,6 +111,8 @@ window.__ModuleLoader__.load({
         'state.R': '运行中', 'state.S': '睡眠', 'state.D': '等待 I/O', 'state.Z': '僵尸', 'state.T': '已停止', 'state.t': '被跟踪', 'state.I': '空闲', 'state.X': '已退出',
         overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动: 调整 · 双击: 恢复',
         model: '模型', modelHealth: '模型健康度', healthWindow: '最近 {count} 次', healthWindowPartial: '最近 {count}/{size} 次',
+        rpm: 'RPM', healthShort: '健康度', recentMinute: '最近 1 分钟', recentValue: '{requests} 次 · 健康度 {health}',
+        recentTooltip: '最近 1 分钟：请求 {requests} 次 · 健康度 {health}（{success}/{scored}）',
         healthTooltip: '模型健康度 {value} · 最近 {count} 次', agoDays: '{value} 天', agoHours: '{value} 小时', agoMinutes: '{value} 分钟',
         healthInsufficient: '无可计分请求',
         healthNone: '暂无请求', healthFew: '计分 {count}/{min}', healthIdle: '空闲 {duration}', healthUnavailable: '不可用',
@@ -205,6 +209,8 @@ window.__ModuleLoader__.load({
     const fillStyle = (value, fresh, color = loadColor) => ({ width: `${clamp(value).toFixed(1)}%`, ...(fresh ? { backgroundColor: color(value) } : {}) });
     // Host snapshots without the field (older Host, or no LLM service) report null.
     const llmHealthOf = (data) => data?.llmHealth && typeof data.llmHealth === 'object' && data.llmHealth.overall ? data.llmHealth : null;
+    // One-minute window over every purpose (Hosts before this field report null).
+    const recentOf = (healthData) => healthData?.recent && typeof healthData.recent === 'object' ? healthData.recent : null;
     const windowSize = (healthData) => valid(healthData?.windowSize) ? healthData.windowSize : 100;
     // A count window never ages and retries count separately, so colour is withheld for a
     // handful of samples and for a rating whose last chat request is long past.
@@ -531,20 +537,18 @@ window.__ModuleLoader__.load({
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
-.dshr-pill{display:grid;grid-template-columns:auto 48px 42px;align-items:center;column-gap:8px;row-gap:3px;padding:2px 10px;line-height:11px;white-space:nowrap;text-align:start}
-.dshr-pm-label{grid-column:1}.dshr-pill .dshr-mini{grid-column:2}.dshr-pm-pct{grid-column:3;text-align:end}
+.dshr-pill{display:grid;grid-template-columns:auto 6ch auto 6ch;align-items:baseline;column-gap:6px;row-gap:3px;padding:2px 10px;line-height:11px;white-space:nowrap;text-align:start}
+.dshr-pm-value{text-align:end}.dshr-pm-label:nth-child(4n+3){margin-inline-start:4px}
 .dshr-pill b{font-weight:500;font-size:10px;color:var(--dsw-alias-label-primary)}
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
-.dshr-pill .dshr-dot{grid-column:4;grid-row:1 / 4}
+.dshr-pill .dshr-dot{grid-column:5;grid-row:1 / 3;align-self:center}
 .dshr-dock .dshr-retry{padding:2px 8px}
-.dshr-mini{width:48px;height:4px;border-radius:2px;background:var(--dsw-alias-bg-layer-2);overflow:hidden;flex:none}
-.dshr-mini>i{display:block;height:100%;border-radius:inherit;background:var(--dsw-alias-state-idle-primary)}
-.dshr-mini>i,.dshr-fill{transition:width .4s ease,background-color .4s ease}
-@media(prefers-reduced-motion:reduce){.dshr-mini>i,.dshr-fill{transition:none}}
+.dshr-fill{transition:width .4s ease,background-color .4s ease}
+@media(prefers-reduced-motion:reduce){.dshr-fill{transition:none}}
 .dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
-[data-tone=normal]>i,.dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
-[data-tone=elevated]>i,.dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
-[data-tone=critical]>i,.dshr-fill[data-tone=critical]{background:var(--dsw-alias-state-error-primary)}
+.dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
+.dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
+.dshr-fill[data-tone=critical]{background:var(--dsw-alias-state-error-primary)}
 .dshr-dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-state-idle-primary)}
 .dshr-dot[data-health=live]{background:var(--dsw-alias-state-success-primary)}
 .dshr-dot[data-health=stale],.dshr-dot[data-health=partial]{background:var(--dsw-alias-state-warn-primary)}
@@ -681,7 +685,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, bytes, memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -798,38 +802,31 @@ window.__ModuleLoader__.load({
           const fresh = (section) => status !== 'stale' && !sectionFailed(data, section);
           const cpuValue = data?.cpu?.percent;
           const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
-          // Two symmetric rows: label | bar | right-aligned percent. Exact memory sizes live in the
-          // panel and the tooltip, so the box stays small beside the Session title.
-          const healthData = llmHealthOf(data);
-          const healthValue = healthData?.overall?.healthPercent;
-          const rating = healthRating(healthData);
-          // The bar stays grey until the rating is reliable and recent; the number itself is
-          // only dimmed when it is actually old (stale transport or a long idle period).
-          const modelFresh = status !== 'stale' && !!healthData && rating.reliable && !rating.idle;
-          const modelValueFresh = status !== 'stale' && !!healthData && !rating.idle;
-          const row = (key, level, isFresh = fresh(key), tone = usageTone, color = loadColor, valueFresh = isFresh) => [
-            h('span', { className: 'dshr-pm-label', key: `${key}-label` }, t(key)),
-            h('span', { className: 'dshr-mini', key: `${key}-bar`, 'data-tone': isFresh ? tone(level) : 'unknown', 'aria-hidden': true },
-              valid(level) && h('i', { style: fillStyle(level, isFresh, color) })),
-            h('b', { className: 'dshr-mono dshr-pm-pct', key: `${key}-value`, 'data-stale': !valueFresh }, percent(level, t)),
+          // Two rows of plain numbers: CPU | memory, then model RPM | model health. Both model
+          // figures cover every purpose over the last minute, so an idle minute reads "0 · —"
+          // by itself instead of showing an old rating. Exact sizes and counts live in the tooltip.
+          const recent = recentOf(llmHealthOf(data));
+          const recentFresh = status !== 'stale' && !!recent;
+          const rpm = valid(recent?.requests) ? String(recent.requests) : t('unavailable');
+          const cell = (key, label, value, isFresh) => [
+            h('span', { className: 'dshr-pm-label', key: `${key}-label` }, label),
+            h('b', { className: 'dshr-mono dshr-pm-value', key: `${key}-value`, 'data-stale': !isFresh }, value),
           ];
-          const healthTip = !healthData ? `${t('modelHealth')} ${t('healthUnavailable')}`
-            : !(healthData.overall.attempts > 0) ? `${t('modelHealth')} ${t('healthNone')}`
-            : [t('healthTooltip', { value: percent(healthValue, t), count: healthData.overall.attempts ?? 0 }),
-              valid(healthValue) && !rating.reliable && t('healthFew', { count: rating.scored, min: rating.reliableAfter }),
-              rating.idle && t('healthIdle', { duration: ago(healthData.overall.idleMs, t) })].filter(Boolean).join(' · ');
+          const recentTip = !recent ? `${t('modelHealth')} ${t('healthUnavailable')}`
+            : t('recentTooltip', { requests: recent.requests ?? 0, health: percent(recent.healthPercent, t), success: recent.success ?? 0, scored: recent.scored ?? 0 });
           const tooltip = state.dialogError ? t('errorDialog')
-            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`, healthTip].join(' · ');
+            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`, recentTip].join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
             h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
               h('button', { type: 'button', className: 'dshr-pill', title: tooltip,
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
               },
-              row('cpu', cpuValue),
-              row('memory', memoryValue),
-              // Success rate of provider attempts; "—" until enough attempts are scored.
-              row('model', healthValue, modelFresh, healthTone, healthColor, modelValueFresh),
+              cell('cpu', t('cpu'), percent(cpuValue, t), fresh('cpu')),
+              cell('memory', t('memory'), percent(memoryValue, t), fresh('memory')),
+              cell('rpm', t('rpm'), rpm, recentFresh),
+              // Success ÷ (success + provider errors) in the last minute; "—" when none finished.
+              cell('health', t('healthShort'), percent(recent?.healthPercent, t), recentFresh && valid(recent.healthPercent)),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
@@ -962,6 +959,7 @@ window.__ModuleLoader__.load({
               h(Bar, { value, label: t('modelHealth'), fresh: fresh && rating.reliable && !rating.idle, tone: healthTone, color: healthColor }),
               summary && h('span', { className: 'dshr-muted dshr-health-sum' }, summary)),
             attempted && h('div', { className: 'dshr-kvs' },
+              recentOf(healthData) && h(Kv, { label: t('recentMinute'), value: t('recentValue', { requests: recentOf(healthData).requests ?? 0, health: percent(recentOf(healthData).healthPercent, t) }) }),
               ['success', 'failure', 'config', 'refused', 'aborted'].map((kind) => h(Kv, { key: kind, label: t(`health.${kind}`), value: valid(overall[kind]) ? overall[kind] : 0 })),
               h(Kv, { label: t('latency'), title: t('latencyTitle'), value: `${latency(overall.p50Ms, t)} / ${latency(overall.p95Ms, t)}` }),
               valid(overall.since) && h(Kv, { label: t('windowSince'), value: time(overall.since, locale, t) }),

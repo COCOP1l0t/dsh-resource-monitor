@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -43,29 +43,39 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
   assert.equal(loadColor(87.5), `color-mix(in srgb, ${E} 50.0%, ${W})`);
   assert.equal(loadColor(95), E);
   assert.equal(loadColor(250), E);
-  // Every meter (header box and panel) uses the same fill style, and changes animate.
-  assert.equal((source.match(/style: fillStyle\(/g) || []).length, 2);
-  assert.match(dockCss, /\.dshr-mini>i,\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
-  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-mini>i,\.dshr-fill\{transition:none\}\}/);
+  // Panel meters share one fill style, and changes animate; the header box has no meters.
+  assert.equal((source.match(/style: fillStyle\(/g) || []).length, 1);
+  assert.match(dockCss, /\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill\{transition:none\}\}/);
 });
 
-test('header box shows CPU, memory and model health as three symmetric percentage rows', () => {
+test('header box shows CPU and memory, then model RPM and health, as a two-by-two grid of numbers', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /row\('cpu', cpuValue\),\s*row\('memory', memoryValue\),\s*\/\/[^\n]*\n\s*row\('model', healthValue, modelFresh, healthTone, healthColor, modelValueFresh\),/);
-  // Three rows stay compact so the header grows as little as possible.
-  assert.match(dockCss, /\.dshr-pill\{[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
-  assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:4;grid-row:1 \/ 4\}/);
-  assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
-  // Exact memory sizes are available on hover, not printed in the box.
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), fresh\('cpu'\)\),\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\), fresh\('memory'\)\),\s*cell\('rpm', t\('rpm'\), rpm, recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\)/);
+  // No bars: label | value | label | value, two compact rows.
+  assert.doesNotMatch(source, /dshr-mini|dshr-pm-pct/);
+  assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 6ch auto 6ch;[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
+  assert.match(dockCss, /\.dshr-pm-value\{text-align:end\}/);
+  assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:5;grid-row:1 \/ 3;/);
+  assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage|healthRating/);
+  // Exact memory sizes and one-minute counts are available on hover, not printed in the box.
   assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(data\?\.memory, t\)\}`/);
-  // label | bar | right-aligned percent.
-  assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 48px 42px;/);
-  assert.match(dockCss, /\.dshr-pm-label\{grid-column:1\}\.dshr-pill \.dshr-mini\{grid-column:2\}\.dshr-pm-pct\{grid-column:3;text-align:end\}/);
-  assert.match(dockCss, /\.dshr-mini>i\{[^}]*state-idle-primary/);
+  assert.match(dock, /t\('recentTooltip', \{ requests: recent\.requests \?\? 0, health: percent\(recent\.healthPercent, t\)/);
+  assert.equal(dictionaries.zh.rpm, 'RPM');
+  assert.equal(dictionaries.zh.healthShort, '健康度');
   // A live box shows no status dot; only abnormal states add one.
   assert.match(dock, /status !== 'live' && h\('span', \{ className: 'dshr-dot'/);
   assert.match(dockCss, /min-height:24px/);
   assert.doesNotMatch(dockCss, /position:fixed|position:absolute|dshr-pm-total/);
+});
+
+test('one-minute figures tolerate older Hosts and dim when idle or stale', () => {
+  assert.equal(recentOf(null), null);
+  assert.equal(recentOf({ overall: {} }), null);
+  assert.deepEqual({ ...recentOf({ overall: {}, recent: { requests: 3 } }) }, { requests: 3 });
+  // Without a rating in the last minute the health value is "—" and dimmed.
+  assert.match(dock, /recentFresh && valid\(recent\.healthPercent\)/);
+  assert.match(dock, /const recentFresh = status !== 'stale' && !!recent;/);
 });
 
 test('panel labels total CPU as the average of all cores', () => {
@@ -77,7 +87,7 @@ test('panel labels total CPU as the average of all cores', () => {
 test('colour encodes data only: tone fills, never coloured value text', () => {
   for (const tone of ['success', 'warn', 'error']) assert.match(dockCss, new RegExp(`state-${tone}-primary`));
   assert.match(dockCss, /\.dshr-pill b\{[^}]*color:var\(--dsw-alias-label-primary\)/);
-  // Values read one size below their labels so three rows breathe in the header.
+  // Values read one size below their labels so the rows breathe in the header.
   assert.match(dockCss, /\.dshr-pill b\{font-weight:500;font-size:10px;/);
   assert.doesNotMatch(dockCss, /\bb\{[^}]*state-(?:success|warn|error)/);
 });
@@ -134,7 +144,6 @@ test('model health is coloured only once it has enough samples and recent activi
   assert.equal(ago(125 * 60_000, t), '2 h 5 min');
   assert.equal(ago(26 * 60 * 60_000, t), '1 d 2 h');
   assert.equal(ago(10_000, t), '1 min');
-  assert.match(dock, /modelFresh = status !== 'stale' && !!healthData && rating\.reliable && !rating\.idle/);
 });
 
 test('model health notes are terse key-value tokens', () => {

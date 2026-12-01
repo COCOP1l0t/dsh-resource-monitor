@@ -155,13 +155,27 @@ export function createLlmHealth(options = {}) {
   // The headline rating covers conversation turns only; background calls (titles,
   // compaction, auto review) are cheap retries of their own and are reported per purpose.
   const primaryPurpose = options.primaryPurpose ?? 'chat';
+  // The header box reads a short time window over every purpose: requests sent per minute
+  // and the success rate of attempts that finished in that window.
+  const recentMs = options.recentMs ?? 60_000;
+  const recentCap = options.recentCap ?? 10_000;
   const startedAt = now();
   let primary = createRing(windowSize);
   // label → { provider, model, ring, purposes:Set, lastAt } and purpose → { ring, lastAt }
   const models = new Map();
   const purposes = new Map();
   const buckets = new Array(bucketCount);
+  // Oldest → newest; pruned on every push and read, and capped so a runaway loop stays bounded.
+  let sent = [];
+  let finished = [];
   let disposed = false;
+
+  function prune(items, at) {
+    let drop = 0;
+    while (drop < items.length && at - items[drop].at >= recentMs) drop += 1;
+    if (items.length - drop > recentCap) drop = items.length - recentCap;
+    if (drop) items.splice(0, drop);
+  }
 
   function scope(map, key, limit, create) {
     let entry = map.get(key);
@@ -204,6 +218,8 @@ export function createLlmHealth(options = {}) {
     purpose.ring.push(item);
     purpose.lastAt = finishedAt;
     bucketAt(finishedAt)[kind] += 1;
+    finished.push({ at: finishedAt, kind });
+    prune(finished, finishedAt);
   }
 
   /** `llm/stream` waterfall listener: observe and pass through, never own the decision. */
@@ -217,6 +233,8 @@ export function createLlmHealth(options = {}) {
           purpose: safeLabel(request?.purpose, 'chat'),
           startedAt: now(),
         };
+        sent.push({ at: meta.startedAt });
+        prune(sent, meta.startedAt);
       } catch { meta = null; }
     }
     const source = next();
@@ -257,7 +275,14 @@ export function createLlmHealth(options = {}) {
     const overall = summarize(primary.values());
     // Ages are computed here so the browser never compares its clock with the host's.
     overall.idleMs = overall.lastAt === null ? null : Math.max(0, at - overall.lastAt);
-    const result = { windowSize, minAttempts, reliableAfter, staleAfterMs, trackingSince: startedAt, primaryPurpose, overall };
+    prune(sent, at);
+    prune(finished, at);
+    const counts = emptyCounts();
+    for (const item of finished) counts[item.kind] += 1;
+    const scored = counts.success + counts.failure;
+    // Every purpose, last `recentMs`: requests = attempts dispatched, health = success ÷ scored finishes.
+    const recent = { windowMs: recentMs, requests: sent.length, finished: finished.length, ...counts, scored, healthPercent: scored > 0 ? counts.success / scored * 100 : null };
+    const result = { windowSize, minAttempts, reliableAfter, staleAfterMs, trackingSince: startedAt, primaryPurpose, overall, recent };
     if (!detail) return result;
     const byRecent = (a, b) => b.lastAt - a.lastAt;
     result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => ({
@@ -280,6 +305,6 @@ export function createLlmHealth(options = {}) {
     listener,
     record,
     snapshot,
-    dispose() { disposed = true; primary = createRing(windowSize); models.clear(); purposes.clear(); buckets.fill(undefined); },
+    dispose() { disposed = true; primary = createRing(windowSize); models.clear(); purposes.clear(); buckets.fill(undefined); sent = []; finished = []; },
   };
 }
