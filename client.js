@@ -52,7 +52,7 @@ window.__ModuleLoader__.load({
         overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag: resize · Double-click: reset',
         model: 'Model', modelHealth: 'Model health', healthWindow: 'Last {count}', healthWindowPartial: 'Last {count}/{size}',
         rpm: 'RPM', healthShort: 'Health', recentMinute: 'Last 1 min', recentValue: '{requests} req · health {health}',
-        recentTooltip: 'Last 1 min: {requests} requests · health {health} ({success}/{scored})',
+        recentTooltip: 'RPM: {requests} in the last minute · health: {health} over the last {count} chat attempts',
         healthTooltip: 'Model health {value} · last {count}', agoDays: '{value} d', agoHours: '{value} h', agoMinutes: '{value} min',
         healthInsufficient: 'No scored attempts',
         healthNone: 'No requests', healthFew: 'Scored {count}/{min}', healthIdle: 'Idle {duration}', healthUnavailable: 'Unavailable',
@@ -112,7 +112,7 @@ window.__ModuleLoader__.load({
         overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动: 调整 · 双击: 恢复',
         model: '模型', modelHealth: '模型健康度', healthWindow: '最近 {count} 次', healthWindowPartial: '最近 {count}/{size} 次',
         rpm: 'RPM', healthShort: '健康度', recentMinute: '最近 1 分钟', recentValue: '{requests} 次 · 健康度 {health}',
-        recentTooltip: '最近 1 分钟：请求 {requests} 次 · 健康度 {health}（{success}/{scored}）',
+        recentTooltip: 'RPM: 最近 1 分钟 {requests} 次 · 健康度: 最近 {count} 次对话请求 {health}',
         healthTooltip: '模型健康度 {value} · 最近 {count} 次', agoDays: '{value} 天', agoHours: '{value} 小时', agoMinutes: '{value} 分钟',
         healthInsufficient: '无可计分请求',
         healthNone: '暂无请求', healthFew: '计分 {count}/{min}', healthIdle: '空闲 {duration}', healthUnavailable: '不可用',
@@ -208,9 +208,6 @@ window.__ModuleLoader__.load({
     // Status colour for text: blended with the text colour, which lightens it on dark themes
     // and darkens it on light ones, so small coloured digits stay readable on both.
     const textColor = (color) => color && `color-mix(in srgb, ${color} 75%, var(--dsw-alias-label-primary))`;
-    // The header health figure covers one minute: colour it only once the minute holds enough
-    // scored attempts; fewer stays in the plain text colour.
-    const HEADER_HEALTH_MIN_SCORED = 5;
     // Inline style for a meter fill; stale data keeps the CSS idle grey.
     const fillStyle = (value, fresh, color = loadColor) => ({ width: `${clamp(value).toFixed(1)}%`, ...(fresh ? { backgroundColor: color(value) } : {}) });
     // Host snapshots without the field (older Host, or no LLM service) report null.
@@ -821,9 +818,16 @@ window.__ModuleLoader__.load({
             h('b', { className: 'dshr-mono dshr-pm-value', key: `${key}-value`, 'data-stale': stale,
               style: !stale && color ? { color: textColor(color) } : undefined }, value),
           ];
-          const healthColored = valid(recent?.healthPercent) && valid(recent?.scored) && recent.scored >= HEADER_HEALTH_MIN_SCORED;
-          const recentTip = !recent ? `${t('modelHealth')} ${t('healthUnavailable')}`
-            : t('recentTooltip', { requests: recent.requests ?? 0, health: percent(recent.healthPercent, t), success: recent.success ?? 0, scored: recent.scored ?? 0 });
+          // Health reads the stable count window (last 100 chat attempts), not the last minute: a
+          // minute holds too few requests, so its colour would flip as attempts slide in and out.
+          // Coloured once it holds enough scored attempts and the last chat is recent; else plain.
+          const healthData = llmHealthOf(data);
+          const overall = healthData?.overall;
+          const rating = healthRating(healthData);
+          const healthFresh = status !== 'stale' && !!healthData;
+          const healthColored = valid(overall?.healthPercent) && rating.reliable && !rating.idle;
+          const recentTip = !healthData ? `${t('modelHealth')} ${t('healthUnavailable')}`
+            : t('recentTooltip', { requests: recent?.requests ?? 0, health: percent(overall.healthPercent, t), count: overall.attempts ?? 0 });
           const tooltip = state.dialogError ? t('errorDialog')
             : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`, recentTip].join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
@@ -836,8 +840,8 @@ window.__ModuleLoader__.load({
               cell('cpu', t('cpu'), percent(cpuValue, t), !fresh('cpu'), loadColor(cpuValue)),
               cell('memory', t('memory'), percent(memoryValue, t), !fresh('memory'), loadColor(memoryValue)),
               cell('rpm', t('rpm'), rpm, !recentFresh),
-              // Success ÷ (success + provider errors) in the last minute; higher is greener.
-              cell('health', t('healthShort'), percent(recent?.healthPercent, t), !recentFresh, healthColored ? healthColor(recent.healthPercent) : undefined),
+              // Success ÷ (success + provider errors) over the last 100 chat attempts; higher is greener.
+              cell('health', t('healthShort'), percent(overall?.healthPercent, t), !healthFresh, healthColored ? healthColor(overall.healthPercent) : undefined),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));

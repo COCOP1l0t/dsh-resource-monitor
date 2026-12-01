@@ -51,16 +51,16 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
 
 test('header box shows CPU and memory, then model RPM and health, as a two-by-two grid of numbers', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\)[^\n]*\n\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\)[^\n]*\n\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\)/);
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\)[^\n]*\n\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\)[^\n]*\n\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\)/);
   // No bars: label | value | label | value, two compact rows.
   assert.doesNotMatch(source, /dshr-mini|dshr-pm-pct/);
   assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 6ch auto 6ch;[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
   assert.match(dockCss, /\.dshr-pm-value\{text-align:end\}/);
   assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:5;grid-row:1 \/ 3;/);
-  assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage|healthRating/);
+  assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
   // Exact memory sizes and one-minute counts are available on hover, not printed in the box.
   assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(data\?\.memory, t\)\}`/);
-  assert.match(dock, /t\('recentTooltip', \{ requests: recent\.requests \?\? 0, health: percent\(recent\.healthPercent, t\)/);
+  assert.match(dock, /t\('recentTooltip', \{ requests: recent\?\.requests \?\? 0, health: percent\(overall\.healthPercent, t\), count: overall\.attempts \?\? 0 \}\)/);
   assert.equal(dictionaries.zh.rpm, 'RPM');
   assert.equal(dictionaries.zh.healthShort, '健康度');
   // A live box shows no status dot; only abnormal states add one.
@@ -75,7 +75,7 @@ test('one-minute figures tolerate older Hosts; only stale data dims, a missing r
   assert.deepEqual({ ...recentOf({ overall: {}, recent: { requests: 3 } }) }, { requests: 3 });
   // Without a rating in the last minute the health value is "—" in the plain text colour;
   // only out-of-date data turns grey.
-  assert.match(dock, /cell\('health', t\('healthShort'\), percent\(recent\?\.healthPercent, t\), !recentFresh,/);
+  assert.match(dock, /cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\), !healthFresh,/);
   assert.match(dock, /const recentFresh = status !== 'stale' && !!recent;/);
 });
 
@@ -161,10 +161,17 @@ test('header numbers carry status colour: load reddens, health greens, RPM and i
   assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), loadColor\(cpuValue\)\)/);
   assert.match(dock, /cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), loadColor\(memoryValue\)\)/);
   assert.match(dock, /cell\('rpm', t\('rpm'\), rpm, !recentFresh\),/);
-  assert.match(dock, /healthColored \? healthColor\(recent\.healthPercent\) : undefined/);
-  // Health is coloured only with enough scored attempts in the minute; otherwise plain white.
-  assert.match(source, /const HEADER_HEALTH_MIN_SCORED = 5;/);
-  assert.match(dock, /recent\.scored >= HEADER_HEALTH_MIN_SCORED/);
+  assert.match(dock, /healthColored \? healthColor\(overall\.healthPercent\) : undefined/);
+  // Health reads the stable 100-attempt chat window (not the last minute, whose colour would
+  // flip as attempts slide in and out); coloured once reliable and recent, otherwise plain.
+  assert.match(dock, /const overall = healthData\?\.overall;/);
+  assert.match(dock, /const healthColored = valid\(overall\?\.healthPercent\) && rating\.reliable && !rating\.idle;/);
+  assert.doesNotMatch(source, /HEADER_HEALTH_MIN_SCORED|recent\?\.healthPercent, t\), !/);
+  // Header colour flips only on real thresholds: reliability after 10 scored, idle after 30 min.
+  const data = (scored, idleMs) => ({ reliableAfter: 10, staleAfterMs: 1_800_000, overall: { scored, idleMs } });
+  assert.equal(healthRating(data(9, 0)).reliable, false);
+  assert.equal(healthRating(data(10, 0)).reliable, true);
+  assert.equal(healthRating(data(10, 1_800_001)).idle, true);
   // Stale values keep the grey rule and never receive an inline colour.
   assert.match(dock, /style: !stale && color \? \{ color: textColor\(color\) \} : undefined/);
   // Colour is blended with the text colour so it reads on light and dark themes.
