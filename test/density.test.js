@@ -71,11 +71,10 @@ test('capacity keeps last complete values during refresh and shows full paths wi
   assert.match(rule('.dshr-cap-values'), /grid-area:values;min-width:0/);
   assert.doesNotMatch(rule('.dshr-cap-values'), /nowrap/);
   // A routine refresh of a disk with values is silent; "calculating" only before the first result.
-  assert.match(capacity, /const refreshing = item\.status === 'loading' && hasCapacity/);
-  assert.match(capacity, /const fresh = \(item\.status === 'ok' \|\| refreshing\) && !old/);
-  assert.match(capacity, /const hasCapacity = valid\(item\.totalBytes\)/);
+  assert.match(capacity, /const \{ hasCapacity, fresh, statusKey \} = capacityView\(state, item\)/);
+  assert.match(source, /const refreshing = item\.status === 'loading' && hasCapacity/);
   assert.match(capacity, /h\(Bar, \{ value: hasCapacity \? usage : null, label, fresh \}\)/);
-  for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(capacity.includes(key), key);
+  for (const key of ['capacityLoading', 'capacityTimeout', 'capacityError', 'capacityStale', 'item.availableBytes']) assert.ok(source.includes(key), key);
   // Only process and model cells may truncate (full text kept in title); storage paths always wrap.
   assert.deepEqual([...panel.matchAll(/([^}\n]*)\{[^}]*text-overflow:ellipsis/g)].map((match) => match[1]), ['.dshr-procs td', '.dshr-dialog .dshr-proc-toggle', '.dshr-models td,.dshr-models th']);
   assert.match(section('ModelHealth', 'Capacities'), /title: \[`\$\{item\.provider\}\/\$\{item\.model\}`/);

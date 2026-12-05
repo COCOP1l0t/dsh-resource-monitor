@@ -15,6 +15,8 @@
 // one-minute buckets feeds the hourly chart; percentages are computed only when a
 // snapshot is read.
 
+import { createHash } from 'node:crypto';
+
 const SUCCESS = new Set(['stop', 'tool-calls', 'max-tokens']);
 // Provider-side faults: transient, overload or broken responses. These lower health.
 const PROVIDER_CODES = new Set([
@@ -36,8 +38,18 @@ const CONFIG_PREFIXES = ['INVALID_', 'UNSUPPORTED_', 'DUPLICATE_', 'REQUEST_', '
 const CODE_PATTERN = /^[A-Z0-9_]{1,64}$/;
 const safeCode = (code) => typeof code === 'string' && CODE_PATTERN.test(code) ? code : 'UNKNOWN';
 const safeLabel = (value, fallback) => typeof value === 'string' && value.length > 0 ? value.slice(0, 120) : fallback;
-// A tuple, not a slash-delimited label: either identifier may itself contain slashes.
-const modelKey = ({ provider, model }) => JSON.stringify([provider, model]);
+// Identity is independent of the bounded display labels. Length-frame both complete IDs;
+// UTF-16 preserves even unpaired surrogates, unlike UTF-8 replacement. Chunk hashing avoids
+// retaining/copying arbitrarily long names in every send record or in-flight observer.
+const modelKey = ({ provider, model }) => {
+  const hash = createHash('sha256');
+  for (const raw of [provider, model]) {
+    const value = typeof raw === 'string' && raw.length ? raw : 'unknown';
+    hash.update(`${value.length}:`);
+    for (let i = 0; i < value.length; i += 4096) hash.update(value.slice(i, i + 4096), 'utf16le');
+  }
+  return hash.digest('hex');
+};
 const httpStatus = (failure) => {
   if (Number.isInteger(failure?.status)) return failure.status;
   const match = /^HTTP_(\d{3})$/.exec(failure?.code ?? '');
@@ -100,7 +112,10 @@ export function observeStream(source, onSettle) {
       return {
         [Symbol.asyncIterator]() { return this; },
         next(...args) {
-          return iterator.next(...args).then((result) => {
+          let nextResult;
+          try { nextResult = iterator.next(...args); }
+          catch (error) { settle(null); throw error; }
+          return Promise.resolve(nextResult).then((result) => {
             if (result.done) settle(null);
             else if (!settled && result.value?.type === 'finish') settle(result.value.reason);
             return result;
@@ -195,9 +210,14 @@ export function createLlmHealth(options = {}) {
   }
 
   function touchModel(meta, at) {
-    const key = modelKey(meta);
-    const model = scope(models, key, maxModels, () => ({ key, provider: meta.provider, model: meta.model, purposes: new Set() }));
-    model.purposes.add(meta.purpose);
+    const key = meta.modelId ?? modelKey(meta);
+    const model = scope(models, key, maxModels, () => ({ key, provider: safeLabel(meta.provider, 'unknown'), model: safeLabel(meta.model, 'unknown'), purposes: new Set() }));
+    // Refresh insertion order on both dispatch and finish; keep only the most recently
+    // observed maxPurposes labels, including streams that have not finished yet.
+    const purpose = safeLabel(meta.purpose, 'chat');
+    model.purposes.delete(purpose);
+    model.purposes.add(purpose);
+    while (model.purposes.size > maxPurposes) model.purposes.delete(model.purposes.values().next().value);
     model.activeAt = at;
     return model;
   }
@@ -235,9 +255,12 @@ export function createLlmHealth(options = {}) {
     let meta = null;
     if (!disposed) {
       try {
+        const provider = request?.provider;
+        const modelName = request?.model;
         meta = {
-          provider: safeLabel(request?.provider, 'unknown'),
-          model: safeLabel(request?.model, 'unknown'),
+          modelId: modelKey({ provider, model: modelName }),
+          provider: safeLabel(provider, 'unknown'),
+          model: safeLabel(modelName, 'unknown'),
           purpose: safeLabel(request?.purpose, 'chat'),
           startedAt: now(),
         };
@@ -300,7 +323,7 @@ export function createLlmHealth(options = {}) {
     result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => {
       const summary = summarize(model.ring.values());
       return {
-        provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
+        id: model.key, provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
         ...summary, idleMs: summary.lastAt === null ? null : Math.max(0, at - summary.lastAt),
       };
     });

@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { CAPACITY_MOUNT, assertMountIdentity, createCollector, cpuUsage, discoverCapacityTargets, diskUsage, isVisibleInterface,
   networkUsage, parseAuxv, parseCpuStat, parseDiskstats, parseMeminfo, parseMountinfo,
-  parseNetDev, parsePasswd, parseProcessStat, parseProcessStatus, processCpuPercent,
+  parseNetDev, parsePasswd, parseProcessStat, parseProcessStatus, processCpuPercent, resolveMount,
 } from '../host/collector.js';
 import { createCapacityManager } from '../host/capacity-manager.js';
 import { capacityFromStatfs } from '../host/capacity-worker.js';
@@ -96,7 +96,7 @@ function fakeRuntime() {
       assert.deepEqual(options.execArgv, []);
       assert.deepEqual(options.env, {});
       const child = new EventEmitter();
-      Object.assign(child, { path: args[0], connected: true, signals: [], unreferenced: false,
+      Object.assign(child, { path: args[0], expectedMount: JSON.parse(args[1]), connected: true, signals: [], unreferenced: false,
         kill(signal) { this.signals.push(signal); return true; },
         disconnect() { this.connected = false; },
         unref() { this.unreferenced = true; },
@@ -234,6 +234,53 @@ test('capacity mount identity rejects unmount/remount and honors topmost overmou
   const override = discoverCapacityTargets(overmount, [{ path: '/data/work' }])[0];
   assert.equal(override.fsType, 'btrfs');
   assert.doesNotThrow(() => assertMountIdentity(overmount, override.path, override[CAPACITY_MOUNT]));
+});
+
+test('capacity paths reject parent traversal instead of changing symlink semantics', () => {
+  for (const path of ['/data/link/../work', '/data/..', '/../data']) {
+    assert.throws(() => discoverCapacityTargets(mountText, [{ path }]), /must not contain \.\./);
+    assert.throws(() => createCollector({ capacityTargets: [{ path }] }), /must not contain \.\./);
+  }
+});
+
+test('mount visibility follows parent stacks and hides only the covered branches in any line order', () => {
+  const original = '1 0 8:1 / / rw - xfs /dev/sda1 rw\n2 1 8:2 / /data rw - ext4 /dev/sdb rw\n3 2 0:31 /tenant /data/ceph rw - ceph mon:/tenant rw';
+  const hidden = `${original}\n4 2 8:3 / /data rw - xfs /dev/sdc rw`;
+  const ceph = discoverCapacityTargets(original).find(item => item.fsType === 'ceph');
+  const fixtures = [hidden, `${hidden}\n5 4 0:32 /new /data/new rw - ceph mon:/new rw`,
+    // IDs have no ordering guarantee: put a numerically smaller mount on top.
+    `${hidden.replace('\n4 2 ', '\n40 2 ')}\n4 40 0:32 /new /data rw - btrfs /dev/top rw\n5 4 0:33 /next /data/new rw - ceph mon:/next rw`];
+  function* permutations(rows) {
+    if (!rows.length) { yield []; return; }
+    for (let i = 0; i < rows.length; i++) {
+      for (const rest of permutations(rows.filter((_, index) => index !== i))) yield [rows[i], ...rest];
+    }
+  }
+  for (const text of fixtures) {
+    const expected = discoverCapacityTargets(text);
+    for (const rows of permutations(text.split('\n'))) {
+      const shuffled = rows.join('\n');
+      assert.deepEqual(discoverCapacityTargets(shuffled), expected);
+      assert.equal(expected.some(item => item.path === ceph.path), false);
+      assert.notEqual(resolveMount(parseMountinfo(shuffled), ceph.path)?.fsType, 'ceph');
+      assert.throws(() => assertMountIdentity(shuffled, ceph.path, ceph[CAPACITY_MOUNT]), { code: 'UNMOUNTED' });
+      if (text.includes('/data/new')) assert.ok(expected.some(item => item.path === '/data/new' && item.fsType === 'ceph'));
+    }
+  }
+});
+
+test('large sibling sets preserve segment prefixes and root stacks without ordering assumptions', () => {
+  const rows = ['1 1 8:1 / / rw - xfs /dev/root rw',
+    '2 1 8:2 / /a rw - ext4 /dev/a rw',
+    '3 1 8:3 / /a-b rw - ext4 /dev/a-b rw',
+    '4 1 8:4 / /a/hidden rw - ceph mon:/hidden rw'];
+  for (let i = 0; i < 5000; i++) rows.push(`${i + 10} 1 9:${i} / /sibling-${i} rw - xfs /dev/sibling-${i} rw`);
+  const values = discoverCapacityTargets(rows.reverse().join('\n'));
+  assert.equal(values.length, 5003);
+  assert.equal(values.some(item => item.path === '/a/hidden'), false);
+  assert.ok(values.some(item => item.path === '/a-b'));
+  const stackedRoot = `${rows.join('\n')}\n9000 1 8:9 / / rw - btrfs /dev/new-root rw\n9001 9000 8:10 / /new rw - xfs /dev/new rw`;
+  assert.deepEqual(discoverCapacityTargets(stackedRoot).map(item => item.path), ['/', '/new']);
 });
 
 test('statfs bigint conversion handles reserved blocks, negative available and unsafe JSON values', () => {
@@ -537,6 +584,143 @@ test('capacity manager tolerates fork errors, invalid IPC and error-before-close
   await manager.dispose();
 });
 
+test('reconcile preserves unchanged cache but remount clears values and rejects both old IPC generations', async () => {
+  const r = fakeRuntime();
+  const manager = createCapacityManager(r);
+  const mount = '1 0 8:1 / / rw - xfs /dev/root rw\n2 1 0:31 /tenant /ceph rw - ceph mon:/tenant rw';
+  const targets = text => discoverCapacityTargets(text, [{ path: '/ceph' }]);
+  manager.configure(targets(mount));
+  manager.refresh();
+  const old = r.children[0];
+  const late = old.listeners('message')[0];
+  old.emit('message', success);
+  const cached = manager.snapshot();
+  manager.configure(targets(mount));
+  manager.refresh();
+  assert.deepEqual(manager.snapshot(), cached);
+  assert.equal(r.children.length, 1);
+  const remount = mount.replace('2 1 0:31', '42 1 0:99');
+  manager.configure(targets(remount));
+  manager.refresh();
+  assert.equal(manager.snapshot()[0].totalBytes, undefined);
+  assert.equal(manager.snapshot()[0].sampledAt, null);
+  assert.deepEqual(old.signals, ['SIGKILL']);
+  assert.equal(r.children.length, 1, 'old child keeps its target slot until exit');
+  old.emit('message', success);
+  late(success);
+  assert.equal(manager.snapshot()[0].status, 'loading');
+  old.emit('exit', 0);
+  assert.equal(r.children.length, 2);
+  assert.equal(r.children[1].expectedMount.id, '42');
+  assert.equal(r.children[1].expectedMount.device, '0:99');
+  r.children[1].emit('message', { ...success, totalBytes: 2000 });
+  late(success);
+  old.emit('message', success);
+  assert.equal(manager.snapshot()[0].totalBytes, 2000);
+  r.children[1].emit('exit', 0);
+  await manager.dispose();
+  assert.equal(r.timers.size, 0);
+});
+
+test('semantic changes and unmount preserve the Ceph anchor and error until the original semantics return', async () => {
+  const r = fakeRuntime();
+  const manager = createCapacityManager(r);
+  const mount = '1 0 8:1 / / rw - xfs /dev/root rw\n2 1 0:31 /tenant /ceph rw - ceph mon:/tenant rw';
+  const configure = text => manager.configure(discoverCapacityTargets(text, [{ path: '/ceph' }]));
+  configure(mount);
+  manager.refresh();
+  r.children[0].emit('message', success);
+  r.children[0].emit('exit', 0);
+  for (const changed of [mount.split('\n')[0], '', mount.replace('mon:/tenant', 'mon:/other'),
+    mount.replace('/tenant /ceph', '/other /ceph'), mount.replace('- ceph ', '- xfs ')]) {
+    configure(changed);
+    manager.refresh();
+    const value = manager.snapshot()[0];
+    assert.equal(value.fsType, 'ceph');
+    assert.equal(value.status, 'error');
+    assert.equal(value.totalBytes, undefined);
+    assert.equal(value.sampledAt, null);
+    assert.equal(r.children.length, 1, 'never probes a replacement filesystem under a Ceph label');
+  }
+  configure(mount.replace('2 1 0:31', '77 1 0:55'));
+  manager.refresh();
+  assert.equal(r.children[1].expectedMount.id, '77');
+  r.children[1].emit('message', success);
+  r.children[1].emit('exit', 0);
+  assert.equal(manager.snapshot()[0].status, 'ok');
+  await manager.dispose();
+});
+
+test('invalidated active generations keep both concurrency slots and cleared queue cannot launch hidden targets', async () => {
+  const r = fakeRuntime();
+  const manager = createCapacityManager(r);
+  const mount = '1 0 8:1 / / rw - xfs /dev/root rw\n2 1 0:31 /t /ceph rw - ceph mon:/t rw';
+  const targets = discoverCapacityTargets(mount, [{ path: '/ceph/a' }, { path: '/ceph/b' }, { path: '/ceph/queued' }]);
+  manager.configure(targets);
+  manager.refresh();
+  const stale = r.children.map(child => child.listeners('message')[0]);
+  manager.configure([target('/new'), target('/another')]);
+  manager.refresh();
+  assert.equal(r.children.length, 2);
+  for (const callback of stale) callback(success);
+  assert.equal(manager.snapshot().slice(0, 3).every(item => item.status === 'error' && item.totalBytes === undefined), true);
+  r.children[0].emit('exit', 0);
+  assert.equal(r.children[2].path, '/new');
+  r.children[1].emit('exit', 0);
+  assert.equal(r.children[3].path, '/another');
+  assert.equal(r.children.some(child => child.path.endsWith('/queued')), false);
+  for (const child of r.children.slice(2)) child.emit('exit', 0);
+  await manager.dispose();
+  assert.equal(r.timers.size, 0);
+});
+
+test('TTL reconciliation preserves FIFO fairness when a full target rotation takes longer than the TTL', async () => {
+  const r = fakeRuntime();
+  const finishTimers = new Set();
+  const manager = createCapacityManager({ ...r, capacityIntervalMs: 1000, capacityTimeoutMs: 2000,
+    fork(...args) {
+      const child = r.fork(...args);
+      const timer = r.setTimeout(() => {
+        finishTimers.delete(timer);
+        child.emit('message', success);
+        child.emit('exit', 0);
+      }, 1500);
+      finishTimers.add(timer);
+      return child;
+    },
+  });
+  const targets = Array.from({ length: 8 }, (_, i) => target(`/p${i}`));
+  manager.configure(targets);
+  manager.refresh();
+  for (let time = 500; time <= 10_000; time += 500) {
+    r.advance(500);
+    if (time % 1000 === 0) { manager.configure(targets); manager.refresh(); }
+  }
+  assert.deepEqual(r.children.slice(0, 8).map(child => child.path), targets.map(item => item.path),
+    'already queued targets get a turn before expired early targets are retried');
+  assert.equal(new Set(r.children.map(child => child.path)).size, 8);
+  assert.ok(r.children.every(child => child.signals.length === 0), 'workers finish before timeout');
+  const cleanup = manager.dispose();
+  for (const child of r.children) child.emit('exit', 0);
+  await cleanup;
+  for (const timer of finishTimers) r.clearTimeout(timer);
+  assert.equal(r.timers.size, 0);
+});
+
+test('retained mount anchors have a fixed bound and are never evicted into unsafe re-anchoring', async () => {
+  const manager = createCapacityManager(fakeRuntime());
+  const mount = '1 0 8:1 / / rw - xfs /dev/root rw\n2 1 0:31 /t /ceph rw - ceph mon:/t rw';
+  manager.configure(discoverCapacityTargets(mount, [{ path: '/ceph' }]));
+  for (let i = 0; i < 255; i++) assert.equal(manager.configure([target(`/churn-${i}`)]), null);
+  assert.equal(manager.configure([target('/overflow')]), 'CAPACITY_TARGET_LIMIT');
+  assert.equal(manager.snapshot().length, 256);
+  assert.equal(manager.snapshot().some(item => item.path === '/overflow'), false);
+  manager.configure(discoverCapacityTargets(mount.replace('- ceph mon:/t', '- xfs /dev/local'), [{ path: '/ceph' }]));
+  assert.equal(manager.snapshot()[0].fsType, 'ceph');
+  assert.equal(manager.snapshot()[0].error, 'MOUNT_CHANGED');
+  await manager.dispose();
+});
+
 test('capacity never blocks a snapshot and dispose cancels worker IPC/timers with bounded cleanup', async () => {
   const f = fixture();
   const r = fakeRuntime();
@@ -588,6 +772,153 @@ test('explicit capacity override survives unavailable mountinfo with honest unkn
   assert.equal(value.errors.some(item => item.section === 'capacities'), true);
   r.children[0].emit('exit', 0);
   await collector.dispose();
+  assert.equal(r.timers.size, 0);
+});
+
+test('capacity TTL re-reads mountinfo only on detail demand and restores a same-semantic new mount ID', async () => {
+  const f = fixture();
+  const r = fakeRuntime();
+  const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+    capacityIntervalMs: 1000, capacityTargets: [{ path: '/cluster/team space' }] });
+  await collector.snapshot({ detail: true });
+  r.children[0].emit('message', success);
+  r.children[0].emit('exit', 0);
+  f.advance(999);
+  const cached = await collector.snapshot({ detail: true });
+  assert.equal(cached.capacities[0].totalBytes, 1000);
+  assert.equal(f.reads.get('/proc/self/mountinfo'), 1);
+  f.advance(1);
+  await collector.snapshot();
+  assert.equal(f.reads.get('/proc/self/mountinfo'), 1, 'no detail means no discovery work');
+  f.files.set('/proc/self/mountinfo', mountText.replace('3 1 0:31', '77 1 0:31'));
+  await Promise.all(Array.from({ length: 4 }, () => collector.snapshot({ detail: true })));
+  assert.equal(f.reads.get('/proc/self/mountinfo'), 2, 'one discovery flight serves concurrent detail callers');
+  assert.equal(r.children[1].expectedMount.id, '77');
+  assert.equal((await collector.snapshot({ detail: true })).capacities[0].totalBytes, undefined);
+  r.children[1].emit('message', { ...success, totalBytes: 2000 });
+  r.children[1].emit('exit', 0);
+  assert.equal((await collector.snapshot({ detail: true })).capacities[0].totalBytes, 2000);
+  f.advance(1000);
+  f.files.set('/proc/self/mountinfo', Object.assign(new Error('denied'), { code: 'EACCES' }));
+  const failed = await collector.snapshot({ detail: true });
+  assert.equal(failed.capacities[0].totalBytes, 2000, 'unreadable mountinfo does not discard a verified cache/anchor');
+  assert.equal(r.children[2].expectedMount.id, '77');
+  assert.ok(failed.errors.some(item => item.section === 'capacities'));
+  r.children[2].emit('exit', 0);
+  await collector.dispose();
+  assert.equal(r.timers.size, 0);
+});
+
+test('automatic discovery retries after an empty initial mount table and later retains a missing Ceph error', async () => {
+  const f = fixture();
+  const r = fakeRuntime();
+  f.files.set('/proc/self/mountinfo', '');
+  const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+    capacityIntervalMs: 1000 });
+  assert.deepEqual((await collector.snapshot({ detail: true })).capacities, []);
+  assert.equal(r.children.length, 0);
+  f.advance(1000);
+  const original = '1 0 8:1 / / rw - xfs /dev/root rw\n2 1 0:31 /t /ceph rw - ceph mon:/t rw';
+  f.files.set('/proc/self/mountinfo', original);
+  await collector.snapshot({ detail: true });
+  assert.equal(r.children.length, 2);
+  for (const child of r.children) { child.emit('message', success); child.emit('exit', 0); }
+  f.advance(1000);
+  f.files.set('/proc/self/mountinfo', original.split('\n')[0]);
+  const disappeared = await collector.snapshot({ detail: true });
+  const ceph = disappeared.capacities.find(item => item.path === '/ceph');
+  assert.equal(ceph.error, 'UNMOUNTED');
+  assert.equal(ceph.totalBytes, undefined);
+  assert.equal(ceph.fsType, 'ceph');
+  assert.equal(r.children.length, 3);
+  assert.equal(r.children[2].path, '/');
+  r.children[2].emit('exit', 0);
+  await collector.dispose();
+});
+
+test('automatic discovery retries after a failed first mountinfo read without probing unknown targets', async () => {
+  const f = fixture();
+  const r = fakeRuntime();
+  f.files.set('/proc/self/mountinfo', Object.assign(new Error('denied'), { code: 'EACCES' }));
+  const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+    capacityIntervalMs: 1000 });
+  const failed = await collector.snapshot({ detail: true });
+  assert.deepEqual(failed.capacities, []);
+  assert.ok(failed.errors.some(item => item.section === 'capacities'));
+  assert.equal(r.children.length, 0);
+  f.advance(1000);
+  f.files.set('/proc/self/mountinfo', mountText.split('\n')[0]);
+  const recovered = await collector.snapshot({ detail: true });
+  assert.equal(recovered.capacities[0].fsType, 'xfs');
+  assert.equal(recovered.errors.some(item => item.section === 'capacities'), false);
+  assert.equal(r.children[0].expectedMount.id, '1');
+  r.children[0].emit('exit', 0);
+  await collector.dispose();
+});
+
+test('a first mountinfo failure recovers unknown override metadata and invalidates its in-flight IPC', async () => {
+  const f = fixture();
+  const r = fakeRuntime();
+  f.files.set('/proc/self/mountinfo', Object.assign(new Error('denied'), { code: 'EACCES' }));
+  const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+    capacityIntervalMs: 1000, capacityTargets: [{ path: '/cluster/team space', label: 'Chosen' }] });
+  assert.equal((await collector.snapshot({ detail: true })).capacities[0].fsType, 'unknown');
+  assert.equal(r.children[0].expectedMount, null);
+  f.advance(1000);
+  f.files.set('/proc/self/mountinfo', mountText);
+  const value = await collector.snapshot({ detail: true });
+  assert.equal(value.capacities[0].fsType, 'ceph');
+  assert.equal(value.capacities[0].label, 'Chosen');
+  assert.equal(value.errors.some(item => item.section === 'capacities'), false);
+  r.children[0].emit('message', success);
+  assert.equal((await collector.snapshot({ detail: true })).capacities[0].totalBytes, undefined);
+  r.children[0].emit('exit', 0);
+  assert.equal(r.children[1].expectedMount.id, '3');
+  r.children[1].emit('message', success);
+  r.children[1].emit('exit', 0);
+  assert.equal((await collector.snapshot({ detail: true })).capacities[0].status, 'ok');
+  await collector.dispose();
+});
+
+test('pending TTL mountinfo refresh neither blocks snapshots nor spawns after dispose on resolve or rejection', async () => {
+  for (const rejectRead of [false, true]) {
+    const f = fixture();
+    const r = fakeRuntime();
+    const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+      capacityIntervalMs: 1000, capacityTargets: [{ path: '/data' }] });
+    await collector.snapshot({ detail: true });
+    r.children[0].emit('message', success);
+    r.children[0].emit('exit', 0);
+    f.advance(1000);
+    let release;
+    f.files.set('/proc/self/mountinfo', () => new Promise((resolve, reject) => { release = rejectRead ? reject : resolve; }));
+    const values = await Promise.all(Array.from({ length: 5 }, () => collector.snapshot({ detail: true })));
+    assert.equal(values.every(value => value.capacities[0].totalBytes === 1000), true);
+    assert.equal(f.reads.get('/proc/self/mountinfo'), 2);
+    assert.equal(r.children.length, 1, 'no stale-identity worker starts while discovery is pending');
+    const cleanup = collector.dispose();
+    r.advance(250);
+    await cleanup;
+    release(rejectRead ? Object.assign(new Error('late denial'), { code: 'EACCES' }) : mountText);
+    await nextTurn();
+    assert.equal(r.children.length, 1);
+    assert.equal(r.timers.size, 0);
+  }
+});
+
+test('collector reports bounded-target overflow without evicting prior safety anchors', async () => {
+  const f = fixture();
+  const r = fakeRuntime();
+  const rows = ['1 0 8:1 / / rw - xfs /dev/root rw'];
+  for (let i = 0; i < 260; i++) rows.push(`${i + 2} 1 9:${i} / /target-${i} rw - xfs /dev/disk-${i} rw`);
+  f.files.set('/proc/self/mountinfo', rows.join('\n'));
+  const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout });
+  const value = await collector.snapshot({ detail: true });
+  assert.equal(value.capacities.length, 256);
+  assert.ok(value.errors.some(item => item.section === 'capacities' && item.message.includes('CAPACITY_TARGET_LIMIT')));
+  const cleanup = collector.dispose();
+  r.advance(250);
+  await cleanup;
   assert.equal(r.timers.size, 0);
 });
 

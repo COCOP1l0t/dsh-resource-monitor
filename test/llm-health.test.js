@@ -307,8 +307,9 @@ test('the first in-flight model is visible at listener entry without fabricated 
     calls += 1;
     const view = health.snapshot({ detail: true });
     assert.equal(view.recent.requests, 1, 'count before calling downstream middleware');
+    assert.match(view.models[0].id, /^[a-f0-9]{64}$/);
     assert.deepEqual(view.models, [{
-      provider: 'p', model: 'm', purposes: ['compaction'], rpm: 1,
+      id: view.models[0].id, provider: 'p', model: 'm', purposes: ['compaction'], rpm: 1,
       success: 0, failure: 0, config: 0, refused: 0, aborted: 0,
       attempts: 0, scored: 0, healthPercent: null, p50Ms: null, p95Ms: null,
       lastFailure: null, since: null, lastAt: null, idleMs: null,
@@ -550,4 +551,99 @@ test('repeated stream observation and disposal never duplicate or resurrect mode
   assert.equal(view.recent.requests, 0);
   assert.equal(view.recent.finished, 0);
   assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success + bucket.failure, 0), 0);
+});
+
+
+test('per-model purpose labels stay bounded on dispatch and finish with LRU refresh', async () => {
+  for (const complete of [false, true]) {
+    const health = createLlmHealth({ now: () => 0, maxPurposes: 2 });
+    const send = async purpose => {
+      const observed = health.listener({ provider: 'p', model: 'm', purpose }, () => stream([finish({ kind: 'stop' })]));
+      if (complete) await drain(observed);
+    };
+    for (let i = 0; i < 10_000; i += 1) await send(`purpose-${i}`);
+    let view = health.snapshot({ detail: true });
+    assert.deepEqual(view.models[0].purposes, ['purpose-9998', 'purpose-9999']);
+    assert.ok(JSON.stringify(view.models[0]).length < 1000);
+    assert.equal(view.models[0].attempts, complete ? 100 : 0);
+    await send('purpose-9998');
+    await send('latest');
+    view = health.snapshot({ detail: true });
+    assert.deepEqual(view.models[0].purposes, ['latest', 'purpose-9998'], 'touching a purpose refreshes its position');
+    assert.equal(view.purposes.length, complete ? 2 : 0);
+  }
+  const direct = createLlmHealth({ now: () => 0, maxPurposes: 2 });
+  for (let i = 0; i < 1000; i += 1) direct.record({ provider: 'p', model: 'm', purpose: `p${i}` }, { kind: 'stop' });
+  assert.deepEqual(direct.snapshot({ detail: true }).models[0].purposes, ['p998', 'p999']);
+});
+
+test('observer accepts synchronous async-iterator results and thenables without changing chunks', async () => {
+  const chunks = [text, finish({ kind: 'stop' }), finish(fail('SERVER'))];
+  for (const wrap of [result => result, result => ({ then(resolve) { resolve(result); } })]) {
+    const reasons = [];
+    const source = { [Symbol.asyncIterator]() {
+      let i = 0;
+      return { next() { return wrap(i < chunks.length ? { value: chunks[i++], done: false } : { done: true }); } };
+    } };
+    assert.deepEqual(await drain(source), chunks, 'the source itself is legal');
+    const observed = observeStream(source, reason => reasons.push(reason));
+    const out = await drain(observed);
+    out.forEach((chunk, i) => assert.equal(chunk, chunks[i]));
+    await drain(observed);
+    assert.deepEqual(reasons, [{ kind: 'stop' }]);
+  }
+});
+
+test('observer settles synchronous next throws once and rethrows the identical error', () => {
+  const error = new Error('synchronous middleware failure');
+  const reasons = [];
+  const receiver = { next(arg) { assert.equal(this, receiver); assert.equal(arg, 7); throw error; } };
+  const iterator = observeStream({ [Symbol.asyncIterator]: () => receiver }, reason => reasons.push(reason))[Symbol.asyncIterator]();
+  assert.throws(() => iterator.next(7), thrown => thrown === error);
+  assert.throws(() => iterator.next(7), thrown => thrown === error);
+  assert.deepEqual(reasons, [null]);
+});
+
+test('observer preserves synchronous return and throw delegation and ignores recorder errors', async () => {
+  const reasons = [];
+  const error = new Error('stop');
+  const returned = { done: true, value: 'returned' };
+  const thrown = { done: true, value: 'thrown' };
+  const receiver = {
+    next() { return { done: false, value: text }; },
+    return(value) { assert.equal(this, receiver); assert.equal(value, 7); return returned; },
+    throw(value) { assert.equal(this, receiver); assert.equal(value, error); return thrown; },
+  };
+  const iterator = observeStream({ [Symbol.asyncIterator]: () => receiver }, reason => { reasons.push(reason); throw new Error('recorder'); })[Symbol.asyncIterator]();
+  assert.equal((await iterator.next()).value, text);
+  assert.equal(iterator.return(7), returned);
+  assert.equal(iterator.throw(error), thrown);
+  assert.deepEqual(reasons, [{ kind: 'aborted' }]);
+});
+
+test('complete long provider/model identities remain isolated with bounded public labels and stable IDs', async () => {
+  const prefix = 'same/'.repeat(1000);
+  const pairs = [[prefix + 'provider-A', 'm'], [prefix + 'provider-B', 'm'], ['p', prefix + 'model-A'], ['p', prefix + 'model-B']];
+  const health = createLlmHealth({ now: () => 0 });
+  const sources = pairs.map(([provider, model]) => health.listener({ provider, model }, () => stream([finish({ kind: 'stop' })])));
+  let rows = health.snapshot({ detail: true }).models;
+  assert.equal(rows.length, 4);
+  const ids = rows.map(row => row.id);
+  assert.equal(new Set(ids).size, 4);
+  assert.ok(rows.every(row => row.rpm === 1 && row.attempts === 0));
+  for (const row of rows) {
+    assert.match(row.id, /^[a-f0-9]{64}$/);
+    assert.ok(row.provider.length <= 120 && row.model.length <= 120);
+  }
+  assert.doesNotMatch(JSON.stringify(rows), /provider-A|provider-B|model-A|model-B/);
+  for (const source of sources) await drain(source);
+  await drain(health.listener({ provider: pairs[0][0], model: pairs[0][1] }, () => stream([finish(fail('SERVER'))])));
+  rows = health.snapshot({ detail: true }).models;
+  assert.equal(rows.length, 4, 'the same full identity reuses its scope');
+  const first = rows.find(row => row.id === ids[0]);
+  assert.deepEqual([first.rpm, first.attempts, first.healthPercent], [2, 2, 50]);
+  assert.ok(rows.filter(row => row !== first).every(row => row.rpm === 1 && row.healthPercent === 100));
+  const secondMonitor = createLlmHealth({ now: () => 0 });
+  secondMonitor.record({ provider: pairs[0][0], model: pairs[0][1], purpose: 'chat' }, { kind: 'stop' });
+  assert.equal(secondMonitor.snapshot({ detail: true }).models[0].id, ids[0], 'direct record and listener use the same stable identity');
 });

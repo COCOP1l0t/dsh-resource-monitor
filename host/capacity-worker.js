@@ -1,4 +1,4 @@
-import { readFile, statfs } from 'node:fs/promises';
+import { readFile, realpath, statfs } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { assertMountIdentity, safeNumber } from './linux.js';
 
@@ -17,17 +17,31 @@ export function capacityFromStatfs(stat) {
   };
 }
 
+// All target-path I/O, including symlink traversal, stays in this killable child.
+export async function sampleCapacity(path, expected, fs = { readFile, realpath, statfs }) {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0') || path.split('/').includes('..')) {
+    throw Object.assign(new Error('Invalid capacity target'), { code: 'INVALID_TARGET' });
+  }
+  const resolved = await fs.realpath(path);
+  async function verify() {
+    if (!expected) return;
+    const text = await fs.readFile('/proc/self/mountinfo', 'utf8');
+    // A disappeared Ceph mount must never silently statfs its local parent.
+    assertMountIdentity(text, path, expected);
+    try { assertMountIdentity(text, resolved, expected); }
+    catch { throw Object.assign(new Error('Symlink resolves outside the expected mount'), { code: 'CROSS_MOUNT_SYMLINK' }); }
+  }
+  await verify();
+  const capacity = capacityFromStatfs(await fs.statfs(resolved, { bigint: true }));
+  if (await fs.realpath(path) !== resolved) throw Object.assign(new Error('Target path changed'), { code: 'TARGET_PATH_CHANGED' });
+  await verify();
+  return capacity;
+}
+
 async function run() {
   let result;
   try {
-    const path = process.argv[2];
-    if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0')) throw new Error('Invalid capacity target');
-    const expected = JSON.parse(process.argv[3] ?? 'null');
-    // A disappeared Ceph mount must never silently statfs its local parent and
-    // present those numbers as Ceph capacity. Check both sides of statfs.
-    if (expected) assertMountIdentity(await readFile('/proc/self/mountinfo', 'utf8'), path, expected);
-    const capacity = capacityFromStatfs(await statfs(path, { bigint: true }));
-    if (expected) assertMountIdentity(await readFile('/proc/self/mountinfo', 'utf8'), path, expected);
+    const capacity = await sampleCapacity(process.argv[2], JSON.parse(process.argv[3] ?? 'null'));
     result = { ok: true, ...capacity };
   } catch (error) {
     // Do not forward arbitrary filesystem error text or stack traces over IPC.

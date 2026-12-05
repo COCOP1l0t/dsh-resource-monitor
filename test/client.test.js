@@ -13,7 +13,7 @@ const context = vm.createContext({
 new vm.Script(source, { filename: 'client.js' }).runInContext(context, { timeout: 1000 });
 const plugin = definition.factory(() => { throw new Error('Pure logic must not import React'); });
 const { dictionaries, createStore, createSnapshotProbe, health, ratio, percent, bytes, rate, capacityLabel,
-  sortedProcesses, appendSample, sparkPath, interval, capacityInterval } = plugin.internals;
+  sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, appendSample, sparkPath, interval, capacityInterval } = plugin.internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -245,14 +245,14 @@ test('processes sort without mutation, put unknown last, keep multicore CPU, and
   assert.equal(sortedProcesses(Array.from({ length: 30 }, (_, pid) => ({ pid, cpuPercent: pid })), 'cpu').length, 20);
 });
 
-test('history is a 30-sample, 60-second memory buffer; gaps never turn into zero usage', () => {
+test('history is a bounded 60-second memory buffer; gaps never turn into zero usage', () => {
   let history = [];
   for (let i = 0; i < 40; i += 1) history = appendSample(history, snapshot(100000 + i * 2000));
-  assert.equal(history.length, 30);
-  assert.equal(history[0].at, 120000);
+  assert.equal(history.length, 31);
+  assert.equal(history[0].at, 118000);
   history = appendSample(history, snapshot(178000, { cpu: { percent: null } }));
-  assert.equal(history.length, 30);
-  assert.equal(history[29].cpu, null);
+  assert.equal(history.length, 31);
+  assert.equal(history[30].cpu, null);
   assert.equal(appendSample(history, snapshot(100000)), history);
   assert.equal(appendSample(history, snapshot(300000)).length, 1);
   const path = sparkPath([{ at: 1000, cpu: 0 }, { at: 3000, cpu: 100 }, { at: 5000, cpu: null }, { at: 7000, cpu: 50 }], 'cpu', 100, 7000);
@@ -496,4 +496,110 @@ test('disposal aborts inflight work and drops timers/listeners, including Strict
   assert.equal(h.requests.length, 2);
   assert.equal(h.timers.size, 0);
   assert.equal(h.visibilityListeners.size, 0);
+});
+
+
+test('history spans a minute at 1s, 2s and 250ms cadences without a fixed thirty-point label', () => {
+  for (const cadence of [1000, 2000, 250]) {
+    let history = [];
+    for (let at = 0; at <= 120_000; at += cadence) history = appendSample(history, snapshot(at, { settings: { sampleIntervalMs: cadence } }));
+    assert.equal(history.length, 60_000 / cadence + 1);
+    assert.equal(history.at(-1).at - history[0].at, 60_000);
+    assert.equal(history[0].at, 60_000);
+  }
+  let flood = [];
+  for (let at = 0; at < 1000; at += 1) flood = appendSample(flood, snapshot(at));
+  assert.equal(flood.length, 241, 'burst traffic still has an explicit hard cap');
+  assert.equal(t('history', { label: 'CPU', count: 61 }), 'CPU: last minute, 61 samples');
+  assert.doesNotMatch(dictionaries.zh.history, /30/);
+});
+
+test('panel freshness follows failed requests and repeated stale timestamps while retaining values', async () => {
+  for (const failed of [true, false]) {
+    const h = harness();
+    const data = snapshot(h.now, { cpu: { percent: 95, cores: [{ id: 0, percent: 95 }] }, memory: { usedBytes: 95, totalBytes: 100 },
+      capacities: [{ status: 'ok', sampledAt: h.now, usedBytes: 95, totalBytes: 100, availableBytes: 5 }] });
+    h.store.mountDock(); h.requests[0].resolve(data); await settle();
+    const gates = () => { const state = h.store.getSnapshot(); return [sectionFresh(state, 'cpu'), sectionFresh(state, 'memory'), capacityView(state, data.capacities[0]).fresh]; };
+    assert.deepEqual(gates(), [true, true, true]);
+    if (failed) { await h.tick(2000); h.requests.at(-1).reject(); await settle(); }
+    else for (let i = 0; i < 3; i += 1) { await h.tick(2000); h.requests.at(-1).resolve(data); await settle(); }
+    assert.equal(health(h.store.getSnapshot()), 'stale');
+    assert.deepEqual(gates(), [false, false, false]);
+    assert.equal(h.store.getSnapshot().data.cpu.percent, 95);
+    assert.equal(h.store.getSnapshot().data.memory.usedBytes, 95);
+    assert.equal(capacityView(h.store.getSnapshot(), data.capacities[0]).statusKey, 'capacityStale');
+    h.store.dispose();
+  }
+  const state = { data: snapshot(), freshAt: 100000, now: 100000 };
+  const item = { status: 'loading', sampledAt: 100000, totalBytes: 100, usedBytes: 95, availableBytes: 5 };
+  assert.equal(capacityView(state, item).fresh, true, 'a recent routine capacity refresh retains colour');
+  assert.equal(capacityView(state, { ...item, sampledAt: 0 }).fresh, false);
+  assert.equal(capacityView(state, { ...item, status: 'timeout' }).fresh, false);
+  assert.equal(capacityView(state, { ...item, sampledAt: null }).fresh, false);
+  assert.equal(capacityView({ ...state, data: { ...state.data, errors: [{ section: 'capacities' }] } }, item).fresh, false);
+  assert.equal(sectionFresh({ ...state, data: { ...state.data, errors: [{ section: 'cpu' }] } }, 'cpu'), false);
+  assert.equal(sectionFresh({ ...state, data: { ...state.data, errors: [{ section: 'cpu' }] } }, 'memory'), true);
+  assert.match(source, /const fresh = sectionFresh\(state, 'cpu'\)/);
+  assert.match(source, /fresh: sectionFresh\(state, 'memory'\)/);
+  assert.match(source, /capacityView\(state, item\)/);
+});
+
+test('expanded processes stay visible and collapsible after leaving Top or an empty list', async () => {
+  const h = harness();
+  h.store.setOpen(true);
+  const response = (items) => snapshot(h.now, { processes: { sampledAt: h.now, total: items.length, items }, processDetail: { pid: 7, name: 'held' } });
+  h.requests.at(-1).resolve(response([{ pid: 7, cpuPercent: 95 }])); await settle();
+  h.store.setExpanded(7);
+  assert.equal(h.requests.at(-1).url.searchParams.get('pid'), '7');
+  h.requests.at(-1).resolve(response([{ pid: 8, cpuPercent: 96 }])); await settle();
+  assert.equal(processView(h.store.getSnapshot()).pinnedPid, 7);
+  assert.equal(processView(h.store.getSnapshot()).showTable, true);
+  await h.tick(2000); h.requests.at(-1).resolve(response([])); await settle();
+  assert.equal(processView(h.store.getSnapshot()).pinnedPid, 7);
+  assert.equal(processView(h.store.getSnapshot()).showTable, true);
+  h.store.setExpanded(h.store.getSnapshot().expandedPid); // The pinned collapse action.
+  assert.equal(h.store.getSnapshot().expandedPid, null);
+  assert.equal(processView(h.store.getSnapshot()).showTable, false);
+  await h.tick(2000);
+  assert.equal(h.requests.at(-1).url.searchParams.has('pid'), false);
+  h.store.dispose();
+  assert.match(source, /showTable \? h\('div', \{ className: 'dshr-scroll'/);
+  assert.match(source, /pinnedPid !== null\s*&& h\(ProcessDetail/);
+  assert.match(source, /'aria-label': t\('collapse', \{ pid: state.expandedPid \}\), onClick: \(\) => store.setExpanded\(state.expandedPid\)/);
+  assert.match(source, /'aria-expanded': true, 'aria-controls': detailId/);
+});
+
+test('copy feedback replaces timers, ignores out-of-order promises and cleans up on unmount', async () => {
+  const h = harness();
+  const writes = [];
+  const feedback = [];
+  const copy = createCopyFeedback({ ...h.env, writeText: command => new Promise((resolve, reject) => writes.push({ command, resolve, reject })) }, value => feedback.push(value));
+  const first = copy.copy('one'); writes[0].resolve(); await first;
+  assert.equal(feedback.at(-1), 'copied'); assert.equal(h.timers.size, 1);
+  await h.tick(1000);
+  const second = copy.copy('two'); assert.equal(h.timers.size, 0);
+  writes[1].resolve(); await second;
+  await h.tick(500); assert.equal(feedback.at(-1), 'copied', 'the first timer cannot clear the second feedback');
+  await h.tick(1000); assert.equal(feedback.at(-1), null); assert.equal(h.timers.size, 0);
+  const slow = copy.copy('slow'); const fast = copy.copy('fast');
+  writes[3].resolve(); await fast; writes[2].reject(new Error('late failure')); await slow;
+  assert.equal(feedback.at(-1), 'copied'); assert.equal(h.timers.size, 1);
+  const pending = copy.copy('pending'); copy.dispose(); const count = feedback.length;
+  writes[4].resolve(); await pending; await h.tick(5000);
+  assert.equal(feedback.length, count); assert.equal(h.timers.size, 0);
+  await copy.copy('ignored'); assert.equal(writes.length, 5);
+  const failed = createCopyFeedback({ ...h.env, writeText: () => { throw new Error('clipboard unavailable'); } }, value => feedback.push(value));
+  await failed.copy('bad'); assert.equal(feedback.at(-1), 'copyFailed');
+  failed.dispose(); assert.equal(h.timers.size, 0);
+  h.store.dispose();
+  assert.match(source, /const copyFeedback = React.useRef\(null\)/);
+  assert.match(source, /return \(\) => \{ feedback.dispose\(\); copyFeedback.current = null; \}/);
+});
+
+test('network captions describe selection rather than every host interface', () => {
+  assert.equal(dictionaries.en.netShort, 'selected interfaces');
+  assert.equal(dictionaries.zh.netShort, '选定接口');
+  assert.match(dictionaries.en.networkScope, /physical\/VM leaf.*excludes loopback, virtual bridges and tunnels/);
+  assert.match(dictionaries.zh.networkScope, /选定物理.*排除回环、虚拟网桥与隧道/);
 });

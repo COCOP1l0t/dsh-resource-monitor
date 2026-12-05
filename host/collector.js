@@ -94,7 +94,6 @@ export function createCollector(options = {}) {
   let clockTicks = options.clockTicks;
   let pageSize = options.pageSize;
   let metadataErrors = [];
-  let capacityInitialized = false;
   let capacityFlight;
   let capacityAttemptAt = -Infinity;
   let capacityErrors = [];
@@ -329,25 +328,31 @@ export function createCollector(options = {}) {
   }
 
   function refreshCapacity() {
-    if (disposed) return;
-    if (capacityInitialized) { capacity.refresh(); return; }
-    if (capacityFlight || monotonic() - capacityAttemptAt < capacityIntervalMs) return;
+    if (disposed || capacityFlight) return;
+    if (monotonic() - capacityAttemptAt < capacityIntervalMs) { capacity.refresh(); return; }
     capacityAttemptAt = monotonic();
-    // This entire chain stays outside snapshot's awaited path, including discovery.
+    // Re-read/reconcile on the capacity TTL, only on detail demand. Never await
+    // this chain from snapshot, or run target-path I/O in the host process.
     capacityFlight = (async () => {
-      let mountinfo = '';
+      let mountinfo;
       try { mountinfo = await read('/proc/self/mountinfo'); }
       catch (error) {
+        if (disposed) return;
         capacityErrors = [safeError('capacities', error)];
-        if (targets === undefined) return;
+        // Only an unanchored cold override may run with unknown metadata.
+        // Later read failures must not erase a known mount identity or cache.
+        if (targets !== undefined && capacity.snapshot().length === 0) {
+          const code = capacity.configure(discoverCapacityTargets('', targets));
+          if (code) capacityErrors.push(safeError('capacities', { code }));
+        }
+        capacity.refresh();
+        return;
       }
-      const discovered = discoverCapacityTargets(mountinfo, targets);
       if (disposed) return;
-      capacity.configure(discovered);
-      capacityInitialized = true;
-      capacityErrors = mountinfo ? [] : capacityErrors;
+      const code = capacity.configure(discoverCapacityTargets(mountinfo, targets));
+      capacityErrors = code ? [safeError('capacities', { code })] : [];
       capacity.refresh();
-    })().catch(error => { capacityErrors = [safeError('capacities', error)]; })
+    })().catch(error => { if (!disposed) capacityErrors = [safeError('capacities', error)]; })
       .finally(() => { capacityFlight = undefined; });
   }
 

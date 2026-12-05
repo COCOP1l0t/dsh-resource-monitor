@@ -6,7 +6,8 @@ window.__ModuleLoader__.load({
     const TIMEOUT_MS = 8000;
     const STALE_MS = 6000;
     const HISTORY_MS = 60000;
-    const HISTORY_SIZE = 30;
+    // Cover 60 seconds even at the shortest accepted client cadence (250ms).
+    const HISTORY_SIZE = HISTORY_MS / 250 + 1;
     const dictionaries = {
       en: {
         title: 'Resource monitor', open: 'Open resource monitor', close: 'Close resource monitor', retry: 'Retry',
@@ -27,10 +28,10 @@ window.__ModuleLoader__.load({
         used: 'Used', available: 'Available', cached: 'Cached', swap: 'Swap', swapOff: 'Not configured',
         usedOf: '{used} / {total}', percent: '{value}%', read: 'Read', write: 'Write', receive: 'Receive', transmit: 'Transmit',
         diskScope: 'Scope: local block devices',
-        networkScope: 'Scope: all interfaces',
+        networkScope: 'Scope: selected physical/VM leaf interfaces · excludes loopback, virtual bridges and tunnels',
         devices: 'Devices', device: 'Device', interfaces: 'Interfaces', interface: 'Interface', iops: 'IOPS · R / W', await: 'Await', util: 'Busy',
         noDevices: 'No data', noInterfaces: 'No data',
-        minute: 'Last 1 min', history: '{label}: last minute, {count} of 30 samples',
+        minute: 'Last 1 min', history: '{label}: last minute, {count} samples',
         capacityCadence: 'Async · every {seconds}s', capacityLoading: 'Calculating…', capacityError: 'Unavailable', capacityTimeout: 'Timed out',
         noCapacities: 'No data', capacityFree: '{value} available',
         capacityStale: 'Stale', mountScope: 'Capacity source: mount (statfs)', mountScopeTitle: 'Quota semantics: depend on the mount driver',
@@ -41,13 +42,13 @@ window.__ModuleLoader__.load({
         notes: 'Collection errors ({count})', sampler: 'Sampler {value}', processSampler: 'Processes {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/s', milliseconds: '{value} ms',
-        every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'all interfaces',
+        every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'selected interfaces',
         hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
         cpuAverage: 'avg of {count} cores', sectionFailed: 'Collection failed',
         detailCommand: 'Command', detailCwd: 'Directory', detailParent: 'Parent', detailStarted: 'Started', detailState: 'State', detailThreads: 'Threads', detailCpuTime: 'CPU time', detailMemory: 'Memory',
         detailMemoryValue: 'RSS {rss} · virtual {vsz} · swap {swap}', detailStartedValue: '{time} · up {duration}',
         detailKernel: 'kernel thread · no command line', detailTruncated: '(truncated)', detailDenied: 'no permission', detailLoading: 'Loading…',
-        detailExited: 'Exited', detailUnavailable: 'Unreadable', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed', expand: 'Show details for {name}',
+        detailExited: 'Exited', detailUnavailable: 'Unreadable', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed', expand: 'Show details for {name}', collapse: 'Hide details for PID {pid}',
         'state.R': 'running', 'state.S': 'sleeping', 'state.D': 'I/O wait', 'state.Z': 'zombie', 'state.T': 'stopped', 'state.t': 'traced', 'state.I': 'idle', 'state.X': 'dead',
         overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag: resize · Double-click: reset',
         model: 'Model', modelHealth: 'Model health', healthWindow: 'Last {count}', healthWindowPartial: 'Last {count}/{size}',
@@ -94,10 +95,10 @@ window.__ModuleLoader__.load({
         used: '已用', available: '可用', cached: '缓存', swap: '交换空间', swapOff: '未配置',
         usedOf: '{used} / {total}', percent: '{value}%', read: '读取', write: '写入', receive: '接收', transmit: '发送',
         diskScope: '范围: 本地块设备',
-        networkScope: '范围: 全部接口',
+        networkScope: '范围: 选定物理/虚拟机叶子接口 · 排除回环、虚拟网桥与隧道',
         devices: '设备', device: '设备', interfaces: '接口', interface: '接口', iops: 'IOPS · 读 / 写', await: '等待', util: '繁忙度',
         noDevices: '无数据', noInterfaces: '无数据',
-        minute: '最近 1 分钟', history: '{label}：最近 1 分钟，已有 {count} / 30 个样本',
+        minute: '最近 1 分钟', history: '{label}：最近 1 分钟，{count} 个样本',
         capacityCadence: '异步 · 每 {seconds} 秒', capacityLoading: '计算中…', capacityError: '不可用', capacityTimeout: '已超时',
         noCapacities: '无数据', capacityFree: '可用 {value}',
         capacityStale: '已过期', mountScope: '容量来源: 挂载 (statfs)', mountScopeTitle: '配额口径: 取决于挂载驱动',
@@ -108,13 +109,13 @@ window.__ModuleLoader__.load({
         notes: '采集异常（{count}）', sampler: '采样耗时 {value}', processSampler: '进程采样 {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/秒', milliseconds: '{value} 毫秒',
-        every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '全部接口',
+        every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '选定接口',
         hostSummary: '{hostname} · {cores} · 运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
         cpuAverage: '{count} 核平均', sectionFailed: '采集失败',
         detailCommand: '命令', detailCwd: '目录', detailParent: '父进程', detailStarted: '启动', detailState: '状态', detailThreads: '线程', detailCpuTime: 'CPU 时间', detailMemory: '内存',
         detailMemoryValue: '实际 {rss} · 虚拟 {vsz} · Swap {swap}', detailStartedValue: '{time} · 运行 {duration}',
         detailKernel: '内核线程 · 无命令行', detailTruncated: '（已截断）', detailDenied: '无权限', detailLoading: '加载中…',
-        detailExited: '已退出', detailUnavailable: '不可读', copy: '复制', copied: '已复制', copyFailed: '复制失败', expand: '查看 {name} 的详情',
+        detailExited: '已退出', detailUnavailable: '不可读', copy: '复制', copied: '已复制', copyFailed: '复制失败', expand: '查看 {name} 的详情', collapse: '收起进程 {pid} 的详情',
         'state.R': '运行中', 'state.S': '睡眠', 'state.D': '等待 I/O', 'state.Z': '僵尸', 'state.T': '已停止', 'state.t': '被跟踪', 'state.I': '空闲', 'state.X': '已退出',
         overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动: 调整 · 双击: 恢复',
         model: '模型', modelHealth: '模型健康度', healthWindow: '最近 {count} 次', healthWindowPartial: '最近 {count}/{size} 次',
@@ -157,6 +158,9 @@ window.__ModuleLoader__.load({
     }
     // Older Hosts lack per-model RPM: unknown must not look like an idle model (0).
     const requestCount = (value, t) => valid(value) && Number.isInteger(value) ? String(value) : t('unavailable');
+    // New Hosts separate identity from truncated labels; retain old-Host compatibility.
+    const modelRowKey = (item) => typeof item.id === 'string' && /^[a-f0-9]{64}$/.test(item.id)
+      ? item.id : JSON.stringify([item.provider, item.model]);
     function bytes(value, t) {
       if (!valid(value)) return t('unavailable');
       const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
@@ -305,6 +309,38 @@ window.__ModuleLoader__.load({
         return bv - av || (a.pid ?? 0) - (b.pid ?? 0);
       }).slice(0, 20);
     }
+    function processView(state) {
+      const items = sortedProcesses(state.data?.processes?.items, state.sort);
+      const pid = state.expandedPid;
+      const pinnedPid = Number.isSafeInteger(pid) && pid > 0 && !items.some(item => item.pid === pid) ? pid : null;
+      return { items, pinnedPid, showTable: items.length > 0 || pinnedPid !== null };
+    }
+    // One feedback timer and operation generation per mounted detail. The newest copy wins;
+    // disposal invalidates both pending clipboard promises and timer callbacks.
+    function createCopyFeedback(env, publish) {
+      let disposed = false;
+      let generation = 0;
+      let timer = null;
+      const clear = () => { if (timer !== null) env.clearTimeout(timer); timer = null; };
+      return {
+        async copy(command) {
+          if (disposed) return;
+          const current = ++generation;
+          clear();
+          publish(null);
+          let result = 'copied';
+          try { await env.writeText(command); } catch { result = 'copyFailed'; }
+          if (disposed || current !== generation) return;
+          publish(result);
+          timer = env.setTimeout(() => {
+            if (disposed || current !== generation) return;
+            timer = null;
+            publish(null);
+          }, 1500);
+        },
+        dispose() { disposed = true; generation += 1; clear(); },
+      };
+    }
     const sectionFailed = (data, section) => list(data?.errors).some((error) => error.section === section);
     function sampleOf(data) {
       return {
@@ -322,7 +358,7 @@ window.__ModuleLoader__.load({
       const sample = sampleOf(data);
       const latest = history[history.length - 1];
       if (latest && sample.at < latest.at) return history;
-      return [...history.filter((item) => item.at !== sample.at && item.at > sample.at - HISTORY_MS), sample].slice(-HISTORY_SIZE);
+      return [...history.filter((item) => item.at !== sample.at && item.at >= sample.at - HISTORY_MS), sample].slice(-HISTORY_SIZE);
     }
     // Nulls and long gaps break the line instead of manufacturing zero usage.
     function sparkPath(history, key, ceiling, endAt, intervalMs = POLL_MS) {
@@ -347,6 +383,16 @@ window.__ModuleLoader__.load({
       if (state.error) return 'failed';
       if (!state.data) return 'loading';
       return list(state.data.errors).length ? 'partial' : 'live';
+    }
+    const sectionFresh = (state, section) => !!state.data && health(state) !== 'stale' && !sectionFailed(state.data, section);
+    function capacityView(state, item) {
+      const hasCapacity = valid(item.totalBytes) && valid(item.usedBytes) && valid(item.availableBytes);
+      const old = !valid(item.sampledAt) || hostNow(state) - item.sampledAt > capacityInterval(state.data) * 1.5;
+      const refreshing = item.status === 'loading' && hasCapacity;
+      const fresh = sectionFresh(state, 'capacities') && hasCapacity && (item.status === 'ok' || refreshing) && !old;
+      const statusKey = item.status === 'ok' || refreshing ? (fresh ? null : 'capacityStale')
+        : ({ loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError');
+      return { hasCapacity, fresh, statusKey };
     }
     function errorText(error, t) {
       if (!error) return '';
@@ -726,7 +772,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, appendSample, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -813,7 +859,7 @@ window.__ModuleLoader__.load({
           const endAt = hostNow(state);
           const maximum = ceiling ?? Math.max(1, ...state.history.flatMap((point) => series.map((key) => valid(point[key]) ? point[key] : 0)));
           return h('svg', { className: 'dshr-spark', viewBox: '0 0 280 46', preserveAspectRatio: 'none', role: 'img',
-            'aria-label': t('history', { label, count: state.history.filter((point) => point.at > endAt - HISTORY_MS).length }),
+            'aria-label': t('history', { label, count: state.history.filter((point) => point.at >= endAt - HISTORY_MS && point.at <= endAt).length }),
           }, h('path', { className: 'dshr-spark-base', d: 'M0,43H280', fill: 'none' }),
           series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-s2' : ''}`, d: sparkPath(state.history, key, maximum, endAt, interval(state.data)) })));
         }
@@ -840,7 +886,7 @@ window.__ModuleLoader__.load({
           }, []);
           const data = state.data;
           const status = health(state);
-          const fresh = (section) => status !== 'stale' && !sectionFailed(data, section);
+          const fresh = (section) => sectionFresh(state, section);
           const cpuValue = data?.cpu?.percent;
           const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
           // Two rows of plain numbers: CPU | memory, then model RPM | model health. Both model
@@ -887,7 +933,7 @@ window.__ModuleLoader__.load({
         }
         function Cpu({ state }) {
           const cpu = state.data?.cpu;
-          const fresh = !sectionFailed(state.data, 'cpu');
+          const fresh = sectionFresh(state, 'cpu');
           const loads = [0, 1, 2].map((i) => number(cpu?.load?.[i], 2) ?? t('unavailable')).join(' · ');
           return h(Section, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu'), aside: t('loadShort', { values: loads }), asideTitle: t('load') },
             h('div', { className: 'dshr-lead' },
@@ -908,7 +954,7 @@ window.__ModuleLoader__.load({
           return h(Section, { title: t('memory'), stale: sectionFailed(state.data, 'memory') },
             h('div', { className: 'dshr-lead' },
               h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(usage) ? 'known' : 'unknown' }, percent(usage, t)),
-              h(Bar, { value: usage, label: t('memory'), fresh: !sectionFailed(state.data, 'memory') }),
+              h(Bar, { value: usage, label: t('memory'), fresh: sectionFresh(state, 'memory') }),
               h('span', { className: 'dshr-mono' }, memoryAmount(memory, t))),
             h('div', { className: 'dshr-kvs' },
               h(Kv, { label: t('available'), value: bytes(memory?.availableBytes, t) }),
@@ -991,7 +1037,7 @@ window.__ModuleLoader__.load({
           const rating = healthRating(healthData);
           const fresh = health(state) !== 'stale';
           const models = list(healthData.models);
-          const sampleModel = models.find(item => JSON.stringify([item.provider, item.model]) === sampleKey);
+          const sampleModel = models.find(item => modelRowKey(item) === sampleKey);
           const sampleText = (item) => t('modelSamples', {
             size, count: requestCount(item.attempts, t), scored: requestCount(item.scored, t),
           });
@@ -1009,7 +1055,7 @@ window.__ModuleLoader__.load({
           const healthCell = (item) => {
             const itemRating = healthRating(healthData, item);
             const coloured = fresh && itemRating.reliable && !itemRating.idle;
-            const key = JSON.stringify([item.provider, item.model]);
+            const key = modelRowKey(item);
             return h('td', { className: 'dshr-num dshr-mono' },
               h('button', { type: 'button', className: 'dshr-samples-toggle', title: sampleText(item),
                 'aria-label': t('modelSamplesAction', { model: `${item.provider}/${item.model}`, value: percent(item.healthPercent, t) }),
@@ -1038,7 +1084,7 @@ window.__ModuleLoader__.load({
                 title: key === 'rpm' ? t('rpmTitle') : key === 'errorsCol' ? t('modelErrorsTitle', { size })
                   : key === 'p95' ? t('modelP95Title', { size }) : key !== 'modelCol' ? t('modelWindowTitle', { size }) : undefined,
               }, t(key))))),
-              h('tbody', null, models.map((item) => h('tr', { key: JSON.stringify([item.provider, item.model]) },
+              h('tbody', null, models.map((item) => h('tr', { key: modelRowKey(item) },
                 h('td', { className: 'dshr-mono', title: [`${item.provider}/${item.model}`, (Array.isArray(item.purposes) ? item.purposes : []).filter((purpose) => typeof purpose === 'string').map((purpose) => purposeLabel(purpose, t)).join(' · ')].filter(Boolean).join('\n') },
                   h('span', { className: 'dshr-muted' }, `${item.provider}/`), item.model),
                 healthCell(item),
@@ -1063,14 +1109,8 @@ window.__ModuleLoader__.load({
               const label = capacityLabel(item, t);
               const usage = ratio(item.usedBytes, item.totalBytes);
               // Keep the last complete values visible while a refresh is loading or has failed.
-              const hasCapacity = valid(item.totalBytes) && valid(item.usedBytes) && valid(item.availableBytes);
-              const old = valid(item.sampledAt) && hostNow(state) - item.sampledAt > capacityInterval(state.data) * 1.5;
-              // A routine 60 s refresh of a disk that already has values is silent: keep showing
-              // them as current. "Calculating" appears only before the first result.
-              const refreshing = item.status === 'loading' && hasCapacity;
-              const fresh = (item.status === 'ok' || refreshing) && !old;
-              const statusText = item.status === 'ok' || refreshing ? (old ? t('capacityStale') : null)
-                : t({ loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError');
+              const { hasCapacity, fresh, statusKey } = capacityView(state, item);
+              const statusText = statusKey ? t(statusKey) : null;
               const details = [
                 hasCapacity && t('capacityUsed', { used: bytes(item.usedBytes, t), total: bytes(item.totalBytes, t), free: bytes(item.availableBytes, t) }),
                 statusText, item.status === 'error' && item.error,
@@ -1087,7 +1127,7 @@ window.__ModuleLoader__.load({
         }
         function Processes({ state, locale }) {
           const processes = state.data?.processes;
-          const items = sortedProcesses(processes?.items, state.sort);
+          const { items, pinnedPid, showTable } = processView(state);
           const sortHeader = (sort, key) => h('th', { scope: 'col', className: 'dshr-num', 'aria-sort': state.sort === sort ? 'descending' : 'none' },
             h('button', { type: 'button', className: 'dshr-sort', 'aria-pressed': state.sort === sort, onClick: () => store.setSort(sort) }, t(key), state.sort === sort ? ' ↓' : ''));
           const processStale = valid(processes?.sampledAt) && hostNow(state) - processes.sampledAt >= staleAfter(state.data);
@@ -1097,12 +1137,12 @@ window.__ModuleLoader__.load({
           ].filter(Boolean).join(' · ');
           // Partial process data is already announced once by the dialog banner and its notes.
           return h(Section, { title: t('processes'), className: 'dshr-procs', aside },
-            items.length ? h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': t('processes') }, h('table', { className: 'dshr-table' },
+            showTable ? h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': t('processes') }, h('table', { className: 'dshr-table' },
               h('colgroup', null, h('col', { className: 'dshr-c-pid' }), h('col', { className: 'dshr-c-user' }), h('col', null), h('col', { className: 'dshr-c-cpu' }), h('col', { className: 'dshr-c-mem' })),
               h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pid')), h('th', { scope: 'col' }, t('user')), h('th', { scope: 'col' }, t('name')), sortHeader('cpu', 'cpu'), sortHeader('memory', 'rss'))),
               h('tbody', null,
                 // An expanded process that fell out of the top list stays visible at the top.
-                state.expandedPid !== null && !items.some((item) => item.pid === state.expandedPid)
+                pinnedPid !== null
                   && h(ProcessDetail, { key: `detail-${state.expandedPid}`, state, locale, pinned: true }),
                 items.flatMap((item) => {
                   const open = state.expandedPid === item.pid;
@@ -1123,6 +1163,17 @@ window.__ModuleLoader__.load({
         // every interval while open. Read-only: no signal or kill actions.
         function ProcessDetail({ state, locale, pinned = false }) {
           const [copied, setCopied] = React.useState(null);
+          const copyFeedback = React.useRef(null);
+          const detailId = React.useId();
+          React.useEffect(() => {
+            const feedback = createCopyFeedback({
+              writeText: (command) => navigator.clipboard.writeText(command),
+              setTimeout, clearTimeout,
+            }, setCopied);
+            copyFeedback.current = feedback;
+            setCopied(null);
+            return () => { feedback.dispose(); copyFeedback.current = null; };
+          }, [state.expandedPid]);
           const detail = state.data?.processDetail?.pid === state.expandedPid ? state.data.processDetail : null;
           const field = (label, value, className = '') => value !== null && value !== undefined && value !== ''
             && [h('dt', { key: `${label}-k` }, label), h('dd', { key: `${label}-v`, className }, value)];
@@ -1131,11 +1182,7 @@ window.__ModuleLoader__.load({
           else if (detail.error) body = h('p', { className: 'dshr-muted' }, t(detail.error === 'exited' ? 'detailExited' : 'detailUnavailable'));
           else {
             const command = formatCommand(detail.command);
-            const copy = () => {
-              const done = (result) => { setCopied(result); setTimeout(() => setCopied(null), 1500); };
-              if (!navigator.clipboard?.writeText) { done('copyFailed'); return; }
-              navigator.clipboard.writeText(command).then(() => done('copied'), () => done('copyFailed'));
-            };
+            const copy = () => { void copyFeedback.current?.copy(command); };
             const started = valid(detail.startedAt)
               ? t('detailStartedValue', { time: time(detail.startedAt, locale, t), duration: duration(Math.max(0, (hostNow(state) - detail.startedAt) / 1000), t) }) : null;
             const stateName = Object.hasOwn(dictionaries.en, `state.${detail.state}`) ? `${t(`state.${detail.state}`)} (${detail.state})` : detail.state;
@@ -1154,7 +1201,11 @@ window.__ModuleLoader__.load({
               field(t('detailMemory'), t('detailMemoryValue', { rss: bytes(detail.rssBytes, t), vsz: bytes(detail.vmSizeBytes, t), swap: bytes(detail.swapBytes, t) }), 'dshr-mono'));
           }
           return h('tr', { className: 'dshr-proc-detail-row' }, h('td', { colSpan: 5 },
-            pinned && detail?.name && h('p', { className: 'dshr-proc-pinned dshr-mono' }, `${detail.name} (${detail.pid})`), body));
+            pinned && h('p', { className: 'dshr-proc-pinned dshr-mono' },
+              h('button', { type: 'button', className: 'dshr-proc-toggle', 'aria-expanded': true, 'aria-controls': detailId,
+                'aria-label': t('collapse', { pid: state.expandedPid }), onClick: () => store.setExpanded(state.expandedPid) },
+              h('span', { className: 'dshr-caret', 'aria-hidden': true }, '▾'), `${detail?.name ?? t('pid')} (${state.expandedPid})`)),
+            h('div', { id: detailId }, body)));
         }
         // Draggable divider: a vertical line resizes columns left/right, a horizontal one
         // resizes rows up/down. Values are percentages of the containing element; arrow keys

@@ -283,22 +283,67 @@ export function parseMountinfo(text) {
   for (const line of String(text).split('\n')) {
     const fields = line.split(' ');
     const separator = fields.indexOf('-');
-    if (separator < 6 || fields.length < separator + 4 || !/^\d+$/.test(fields[0]) || !/^\d+:\d+$/.test(fields[2])) continue;
+    if (separator < 6 || fields.length < separator + 4 || !/^\d+$/.test(fields[0]) || !/^\d+$/.test(fields[1]) || !/^\d+:\d+$/.test(fields[2])) continue;
     const path = decodeMount(fields[4]);
     const root = decodeMount(fields[3]);
     if (!path.startsWith('/') || /\0/.test(path + root)) continue;
-    mounts.push({ id: fields[0], parentId: fields[1], path, root, device: fields[2], fsType: fields[separator + 1] });
+    mounts.push({ id: fields[0], parentId: fields[1], path, root, device: fields[2],
+      fsType: fields[separator + 1], source: decodeMount(fields[separator + 2]) });
   }
   return mounts;
 }
 
-export function resolveMount(mounts, path) {
-  // Later entries at the same mountpoint represent a visible overmount; never
-  // prefer an earlier hidden filesystem simply because lengths are equal.
-  let selected;
+const containsPath = (mountPath, path) => mountPath === '/' || path === mountPath || path.startsWith(`${mountPath}/`);
+
+export function visibleMounts(mounts) {
+  // proc_pid_mountinfo(5): an overmount's parent is the mount it covers, not
+  // whichever entry has a smaller ID or appears earlier in the file.
+  const byId = new Map(mounts.map(mount => [mount.id, mount]));
+  const children = new Map();
+  const roots = [];
   for (const mount of mounts) {
-    if ((mount.path === '/' || path === mount.path || path.startsWith(`${mount.path}/`)) &&
-      (!selected || mount.path.length >= selected.path.length)) selected = mount;
+    if (mount.parentId === mount.id || !byId.has(mount.parentId)) roots.push(mount);
+    else {
+      if (!children.has(mount.parentId)) children.set(mount.parentId, []);
+      children.get(mount.parentId).push(mount);
+    }
+  }
+  const visible = [];
+  const visited = new Set();
+  const pending = [roots];
+  while (pending.length) {
+    // Sorting places every path prefix before its descendants, avoiding a
+    // quadratic all-sibling scan on hosts with thousands of bind mounts.
+    const siblings = pending.pop().map(mount => ({ mount, key: mount.path === '/' ? '/' : `${mount.path}/` }))
+      .sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0).map(item => item.mount);
+    let coveringPath;
+    for (let i = 0; i < siblings.length; i++) {
+      let mount = siblings[i];
+      if (coveringPath && containsPath(coveringPath, mount.path)) continue;
+      coveringPath = mount.path;
+      // Equal-path siblings are malformed/ambiguous, not ordered overmounts.
+      if (siblings[i + 1]?.path === mount.path) continue;
+      while (mount) {
+        if (visited.has(mount.id)) { mount = undefined; break; }
+        visited.add(mount.id);
+        const stacked = (children.get(mount.id) ?? []).filter(child => child.path === mount.path);
+        if (!stacked.length) break;
+        mount = stacked.length === 1 ? stacked[0] : undefined;
+      }
+      if (!mount) continue;
+      // Only the top mount's descendants are reachable. Descendants attached
+      // to a covered mount must not leak into discovery or identity checks.
+      visible.push(mount);
+      pending.push((children.get(mount.id) ?? []).filter(child => child.path !== mount.path && containsPath(mount.path, child.path)));
+    }
+  }
+  return visible;
+}
+
+export function resolveMount(mounts, path) {
+  let selected;
+  for (const mount of visibleMounts(mounts)) {
+    if (containsPath(mount.path, path) && (!selected || mount.path.length > selected.path.length)) selected = mount;
   }
   return selected;
 }
@@ -306,7 +351,7 @@ export function resolveMount(mounts, path) {
 export function assertMountIdentity(text, path, expected) {
   const actual = resolveMount(parseMountinfo(text), path);
   if (!actual || actual.path !== expected.path) throw Object.assign(new Error('Target mount disappeared'), { code: 'UNMOUNTED' });
-  for (const key of ['id', 'device', 'root', 'fsType', 'path']) {
+  for (const key of ['id', 'device', 'root', 'fsType', 'path', 'source']) {
     if (actual[key] !== expected[key]) throw Object.assign(new Error('Target mount changed'), { code: 'MOUNT_CHANGED' });
   }
 }
@@ -324,8 +369,7 @@ function targetMetadata(path, mount, label) {
 }
 
 export function discoverCapacityTargets(text, overrides) {
-  // Collapse overmounts before filesystem de-duplication or type filtering.
-  const mounts = [...new Map(parseMountinfo(text).map(mount => [mount.path, mount])).values()];
+  const mounts = parseMountinfo(text);
   if (overrides !== undefined) {
     if (!Array.isArray(overrides)) throw new TypeError('capacityTargets must be an array');
     const seen = new Set();
@@ -333,19 +377,17 @@ export function discoverCapacityTargets(text, overrides) {
       if (!target || typeof target.path !== 'string' || !target.path.startsWith('/') || target.path.includes('\0') || target.path.length > 4096) {
         throw new TypeError('Capacity target must have an absolute path');
       }
-      // Normalize lexically only; never resolve symlinks or enumerate a target.
-      const parts = [];
-      for (const part of target.path.split('/')) {
-        if (part === '..') parts.pop();
-        else if (part && part !== '.') parts.push(part);
-      }
-      const path = `/${parts.join('/')}`;
+      // Collapsing .. before following a symlink changes path semantics. Reject
+      // it rather than doing any potentially blocking path lookup in the host.
+      const parts = target.path.split('/');
+      if (parts.includes('..')) throw new TypeError('Capacity target must not contain .. components');
+      const path = `/${parts.filter(part => part && part !== '.').join('/')}`;
       const mount = resolveMount(mounts, path);
       return targetMetadata(path, mount, target.label);
     }).filter(target => !seen.has(target.path) && seen.add(target.path));
   }
   const seen = new Set();
-  return mounts.filter(mount => localTypes.has(mount.fsType) || cephTypes.has(mount.fsType))
+  return visibleMounts(mounts).filter(mount => localTypes.has(mount.fsType) || cephTypes.has(mount.fsType))
     .sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))
     .filter(mount => {
       const key = `${mount.fsType}:${mount.device}${cephTypes.has(mount.fsType) ? `:${mount.root}` : ''}`;

@@ -2,6 +2,8 @@ import { fork as nodeFork } from 'node:child_process';
 import { CAPACITY_MOUNT } from './linux.js';
 
 const workerUrl = new URL('./capacity-worker.js', import.meta.url);
+// Retain safety anchors rather than evicting them during mount-path churn.
+const MAX_TARGETS = 256;
 // ChildProcess may deliver a queued error even after bounded disposal. This
 // shared no-op retains neither manager state nor the disposed plugin.
 const ignoreLateError = () => {};
@@ -35,17 +37,55 @@ export function createCapacityManager(options = {}) {
   const waiters = new Set();
   let disposed = false;
   let disposePromise;
-  let configured = false;
 
   function configure(targets) {
-    if (configured || disposed) return;
-    configured = true;
-    for (const target of targets) {
-      if (!entries.has(target.path)) entries.set(target.path, {
-        value: { ...target, sampledAt: null, status: 'loading' }, lastAttempt: -Infinity,
-        expectedMount: target[CAPACITY_MOUNT],
+    if (disposed) return;
+    const incoming = new Map(targets.map(target => [target.path, target]));
+    for (const [path, entry] of entries) {
+      const target = incoming.get(path);
+      const mount = target?.[CAPACITY_MOUNT];
+      const anchor = entry.anchorMount;
+      // Keep the first known semantic identity forever. A lost Ceph target
+      // cannot be re-anchored to the local filesystem underneath it.
+      const blocked = !target || (anchor && (!mount || mount.path !== anchor.path)) ? 'UNMOUNTED' :
+        anchor && ['path', 'fsType', 'source', 'root'].some(key => mount[key] !== anchor[key]) ? 'MOUNT_CHANGED' : null;
+      const changed = ['id', 'device', 'root', 'fsType', 'path', 'source'].some(key => mount?.[key] !== entry.expectedMount?.[key]);
+      if (blocked !== entry.blocked || (!blocked && changed)) {
+        entry.generation++;
+        entry.lastAttempt = -Infinity;
+        entry.value = { ...(blocked ? entry.metadata : target), sampledAt: null,
+          status: blocked ? 'error' : 'loading', ...(blocked ? { error: blocked } : {}) };
+        // Invalidated IPC can arrive even after SIGKILL. Retain the slot until
+        // exit; generation checks independently prevent any old result write.
+        const job = active.get(path);
+        if (job) { job.settled = true; signalKill(job); }
+      }
+      entry.blocked = blocked;
+      if (!blocked) {
+        entry.anchorMount ??= mount;
+        entry.expectedMount = mount;
+        entry.metadata = { ...target };
+        entry.value = { ...entry.value, ...target };
+      }
+    }
+    let limited = false;
+    for (const [path, target] of incoming) {
+      if (entries.has(path)) continue;
+      if (entries.size >= MAX_TARGETS) { limited = true; continue; }
+      entries.set(path, {
+        metadata: { ...target }, value: { ...target, sampledAt: null, status: 'loading' }, lastAttempt: -Infinity,
+        anchorMount: target[CAPACITY_MOUNT], expectedMount: target[CAPACITY_MOUNT], generation: 0, blocked: null,
       });
     }
+    // Filter after reconciliation, preserving FIFO among still-eligible paths. Rebuilding
+    // from entry order each TTL starves late targets when a rotation takes longer than TTL.
+    // Jobs resolve the current entry at start, so retained paths cannot carry stale identities.
+    const pending = queue.filter(path => entries.has(path) && !entries.get(path).blocked && !active.has(path));
+    queue.length = 0;
+    queue.push(...pending);
+    queued.clear();
+    for (const path of pending) queued.add(path);
+    return limited ? 'CAPACITY_TARGET_LIMIT' : null;
   }
 
   function clearJobTimer(job) {
@@ -85,14 +125,14 @@ export function createCapacityManager(options = {}) {
       entry.value = { ...entry.value, status: 'error', error: errorCode(error) };
       return;
     }
-    const job = { child, timer: undefined, settled: false };
+    const job = { child, timer: undefined, settled: false, generation: entry.generation };
     const fail = (status, error) => {
-      if (job.settled || disposed) return;
+      if (job.settled || disposed || job.generation !== entry.generation) return;
       job.settled = true;
       entry.value = { ...entry.value, status, error };
     };
     job.onMessage = message => {
-      if (disposed || job.settled) return;
+      if (disposed || job.settled || job.generation !== entry.generation) return;
       job.settled = true;
       if (validResult(message)) {
         entry.value = {
@@ -116,6 +156,10 @@ export function createCapacityManager(options = {}) {
       fail('error', 'WORKER_EXITED');
       detach(job);
       active.delete(path);
+      if (!disposed && job.generation !== entry.generation && !entry.blocked && !queued.has(path)) {
+        queue.push(path);
+        queued.add(path);
+      }
       notifyIdle();
       pump();
     };
@@ -137,7 +181,7 @@ export function createCapacityManager(options = {}) {
     while (!disposed && active.size < concurrency && queue.length) {
       const path = queue.shift();
       queued.delete(path);
-      if (!active.has(path)) start(path);
+      if (!active.has(path) && entries.has(path) && !entries.get(path).blocked) start(path);
     }
   }
 
@@ -145,7 +189,7 @@ export function createCapacityManager(options = {}) {
     if (disposed) return;
     const at = monotonic();
     for (const [path, entry] of entries) {
-      if (at - entry.lastAttempt >= ttl && !active.has(path) && !queued.has(path)) {
+      if (!entry.blocked && at - entry.lastAttempt >= ttl && !active.has(path) && !queued.has(path)) {
         queue.push(path);
         queued.add(path);
       }

@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, requestCount, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, requestCount, modelRowKey, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -154,6 +154,16 @@ test('per-model RPM distinguishes idle zero from unavailable or invalid data', (
   for (const value of [undefined, null, NaN, Infinity, -1, 1.5, '7']) assert.equal(requestCount(value, t), '—');
 });
 
+test('model row identity is independent of truncated labels with old Host fallback', () => {
+  const labels = { provider: 'p'.repeat(120), model: 'm'.repeat(120) };
+  const one = { ...labels, id: 'a'.repeat(64) };
+  const two = { ...labels, id: 'b'.repeat(64) };
+  assert.notEqual(modelRowKey(one), modelRowKey(two));
+  assert.equal(modelRowKey({ ...one }), modelRowKey(one));
+  assert.equal(modelRowKey(labels), JSON.stringify([labels.provider, labels.model]));
+  assert.equal(modelRowKey({ ...labels, id: '' }), modelRowKey(labels));
+});
+
 test('model table uses RPM and explains both windows without hiding the sample size', () => {
   const panel = source.slice(source.indexOf('function ModelHealth('), source.indexOf('function Capacities('));
   assert.match(panel, /\['modelCol', 'healthCol', 'rpm', 'errorsCol', 'p95', 'lastError'\]/);
@@ -169,7 +179,8 @@ test('model table uses RPM and explains both windows without hiding the sample s
   assert.ok(panel.indexOf('React.useState') < panel.indexOf('if (!healthData)'), 'hooks run before the no-data branch');
   assert.match(source, /\.dshr-dialog \.dshr-samples-toggle:focus-visible\{outline:2px solid var\(--dsw-alias-label-primary\)/);
   for (const key of ['rpmTitle', 'modelWindowTitle', 'modelErrorsTitle', 'modelP95Title']) assert.ok(panel.includes(`t('${key}'`), key);
-  assert.match(panel, /key: JSON\.stringify\(\[item\.provider, item\.model\]\)/);
+  assert.match(panel, /key: modelRowKey\(item\)/);
+  assert.match(panel, /models.find\(item => modelRowKey\(item\) === sampleKey\)/);
   assert.equal(dictionaries.en.rpm, 'RPM');
   assert.equal(dictionaries.zh.rpm, 'RPM');
   assert.match(dictionaries.zh.rpmTitle, /最近 60 秒.*全部用途、重试和进行中/);
