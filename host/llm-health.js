@@ -36,6 +36,8 @@ const CONFIG_PREFIXES = ['INVALID_', 'UNSUPPORTED_', 'DUPLICATE_', 'REQUEST_', '
 const CODE_PATTERN = /^[A-Z0-9_]{1,64}$/;
 const safeCode = (code) => typeof code === 'string' && CODE_PATTERN.test(code) ? code : 'UNKNOWN';
 const safeLabel = (value, fallback) => typeof value === 'string' && value.length > 0 ? value.slice(0, 120) : fallback;
+// A tuple, not a slash-delimited label: either identifier may itself contain slashes.
+const modelKey = ({ provider, model }) => JSON.stringify([provider, model]);
 const httpStatus = (failure) => {
   if (Number.isInteger(failure?.status)) return failure.status;
   const match = /^HTTP_(\d{3})$/.exec(failure?.code ?? '');
@@ -161,7 +163,8 @@ export function createLlmHealth(options = {}) {
   const recentCap = options.recentCap ?? 10_000;
   const startedAt = now();
   let primary = createRing(windowSize);
-  // label → { provider, model, ring, purposes:Set, lastAt } and purpose → { ring, lastAt }
+  // Tuple key → { provider, model, ring, purposes:Set, activeAt }; purpose → { ring, activeAt }.
+  // Model activity includes sends for ordering/eviction; health age comes only from its outcome ring.
   const models = new Map();
   const purposes = new Map();
   const buckets = new Array(bucketCount);
@@ -183,12 +186,20 @@ export function createLlmHealth(options = {}) {
       if (map.size >= limit) {
         // Evict the scope idle the longest; bounded maps keep memory fixed.
         let oldest;
-        for (const [candidate, value] of map) if (!oldest || value.lastAt < map.get(oldest).lastAt) oldest = candidate;
+        for (const [candidate, value] of map) if (oldest === undefined || value.activeAt < map.get(oldest).activeAt) oldest = candidate;
         map.delete(oldest);
       }
-      map.set(key, entry = { ...create(), ring: createRing(windowSize), lastAt: 0 });
+      map.set(key, entry = { ...create(), ring: createRing(windowSize), activeAt: 0 });
     }
     return entry;
+  }
+
+  function touchModel(meta, at) {
+    const key = modelKey(meta);
+    const model = scope(models, key, maxModels, () => ({ key, provider: meta.provider, model: meta.model, purposes: new Set() }));
+    model.purposes.add(meta.purpose);
+    model.activeAt = at;
+    return model;
   }
 
   function bucketAt(at) {
@@ -210,13 +221,10 @@ export function createLlmHealth(options = {}) {
       if (status !== undefined) item.status = status;
     }
     if (meta.purpose === primaryPurpose) primary.push(item);
-    const model = scope(models, `${meta.provider}/${meta.model}`, maxModels, () => ({ provider: meta.provider, model: meta.model, purposes: new Set() }));
-    model.ring.push(item);
-    model.purposes.add(meta.purpose);
-    model.lastAt = finishedAt;
+    touchModel(meta, finishedAt).ring.push(item);
     const purpose = scope(purposes, meta.purpose, maxPurposes, () => ({ purpose: meta.purpose }));
     purpose.ring.push(item);
-    purpose.lastAt = finishedAt;
+    purpose.activeAt = finishedAt;
     bucketAt(finishedAt)[kind] += 1;
     finished.push({ at: finishedAt, kind });
     prune(finished, finishedAt);
@@ -233,7 +241,8 @@ export function createLlmHealth(options = {}) {
           purpose: safeLabel(request?.purpose, 'chat'),
           startedAt: now(),
         };
-        sent.push({ at: meta.startedAt });
+        const model = touchModel(meta, meta.startedAt);
+        sent.push({ at: meta.startedAt, key: model.key });
         prune(sent, meta.startedAt);
       } catch { meta = null; }
     }
@@ -284,13 +293,20 @@ export function createLlmHealth(options = {}) {
     const recent = { windowMs: recentMs, requests: sent.length, finished: finished.length, ...counts, scored, healthPercent: scored > 0 ? counts.success / scored * 100 : null };
     const result = { windowSize, minAttempts, reliableAfter, staleAfterMs, trackingSince: startedAt, primaryPurpose, overall, recent };
     if (!detail) return result;
-    const byRecent = (a, b) => b.lastAt - a.lastAt;
-    result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => ({
-      provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), ...summarize(model.ring.values()), idleMs: Math.max(0, at - model.lastAt),
-    }));
+    // Reuse the shared bounded send window: outcome rings must not cap RPM at windowSize.
+    const rpmByModel = new Map();
+    for (const { key } of sent) rpmByModel.set(key, (rpmByModel.get(key) ?? 0) + 1);
+    const byRecent = (a, b) => b.activeAt - a.activeAt;
+    result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => {
+      const summary = summarize(model.ring.values());
+      return {
+        provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
+        ...summary, idleMs: summary.lastAt === null ? null : Math.max(0, at - summary.lastAt),
+      };
+    });
     result.purposes = [...purposes.values()].sort(byRecent).map(purpose => {
       const { lastFailure, ...summary } = summarize(purpose.ring.values());
-      return { purpose: purpose.purpose, ...summary, idleMs: Math.max(0, at - purpose.lastAt) };
+      return { purpose: purpose.purpose, ...summary, idleMs: Math.max(0, at - purpose.activeAt) };
     });
     const current = Math.floor(at / bucketMs);
     const first = current - bucketCount + 1;

@@ -2,7 +2,7 @@ import Schema from '@deepseek-ai/schemastery';
 import { createCollector } from './host/collector.js';
 import { createLlmHealth } from './host/llm-health.js';
 
-export const name = 'caminowang-resource-monitor';
+export const name = 'cocop1l0t-resource-monitor';
 export const inject = ['connection'];
 export const SNAPSHOT_PATH = '/api/resource-monitor/snapshot';
 

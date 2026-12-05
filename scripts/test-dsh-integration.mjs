@@ -52,7 +52,21 @@ try {
   assert.equal(healthView.overall.scored, 5);
   assert.equal(healthView.overall.healthPercent, 80);
   assert.equal(healthView.models[0].attempts, 6);
-  console.log(JSON.stringify({ check: 'DSH llm/stream waterfall observed by model health', healthPercent: healthView.overall.healthPercent, status: 'passed' }));
+  assert.equal(healthView.models[0].rpm, 6);
+  assert.equal(healthView.recent.requests, 6);
+  // A new model appears on dispatch, before its first finish (no invented health sample).
+  const pending = ctx.waterfall(ctx, 'llm/stream', { provider: 'it', model: 'pending', purpose: 'compaction' }, () => provider({ kind: 'stop' }));
+  const during = (await (await handler.fetch(detailRequest(), connection.browserPeer)).json()).llmHealth;
+  const pendingRow = during.models.find(item => item.model === 'pending');
+  assert.equal(pendingRow.rpm, 1);
+  assert.equal(pendingRow.attempts, 0);
+  assert.equal(pendingRow.healthPercent, null);
+  assert.equal(during.models.reduce((sum, item) => sum + item.rpm, 0), during.recent.requests);
+  for await (const chunk of pending) assert.ok(chunk.type);
+  const after = (await (await handler.fetch(detailRequest(), connection.browserPeer)).json()).llmHealth;
+  assert.equal(after.models.find(item => item.model === 'pending').rpm, 1, 'finishing must not count a second send');
+  assert.equal(after.overall.healthPercent, 80, 'background traffic stays out of the chat headline');
+  console.log(JSON.stringify({ check: 'DSH llm/stream per-model RPM at dispatch and health at finish', healthPercent: healthView.overall.healthPercent, status: 'passed' }));
   const forbidden = await handler.fetch(req(), { principal: { kind: 'guest' } });
   assert.equal(forbidden.status, 403);
   await plugin.dispose();

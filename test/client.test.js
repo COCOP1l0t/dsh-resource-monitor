@@ -144,7 +144,7 @@ test('read-only inspection honors timeout, outer cancellation and unload cleanup
 });
 
 test('lazy self-contained module, matching slot seats, no private modules or global application', () => {
-  assert.equal(definition.id, '@caminowang/dsh-resource-monitor');
+  assert.equal(definition.id, '@cocop1l0t/dsh-resource-monitor');
   assert.deepEqual(plain(plugin.inject), ['slots', 'locale']);
   assert.match(source, /const React = require\('react'\)/);
   assert.equal((source.match(/require\(/g) || []).length, 1);

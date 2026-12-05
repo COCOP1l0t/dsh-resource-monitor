@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, textColor, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, requestCount, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -46,12 +46,12 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
   // Panel meters share one fill style, and changes animate; the header box has no meters.
   assert.equal((source.match(/style: fillStyle\(/g) || []).length, 1);
   assert.match(dockCss, /\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
-  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\.dshr-pill b\[data-level="3"\]\{animation:none;[^}]*\}\}/);
 });
 
 test('header box shows CPU and memory, then model RPM and health, as a two-by-two grid of numbers', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\)[^\n]*\n\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\)[^\n]*\n\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\)/);
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), fresh\('cpu'\) \? loadLevel\(cpuValue\) : 0\),\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), fresh\('memory'\) \? loadLevel\(memoryValue\) : 0\),\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh, recentFresh \? loadLevel\(recent\?\.requests, RPM_TIERS\) : 0\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\)/);
   // No bars: label | value | label | value, two compact rows.
   assert.doesNotMatch(source, /dshr-mini|dshr-pm-pct/);
   assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 6ch auto 6ch;[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
@@ -147,35 +147,111 @@ test('model health is coloured only once it has enough samples and recent activi
   assert.equal(ago(10_000, t), '1 min');
 });
 
+test('per-model RPM distinguishes idle zero from unavailable or invalid data', () => {
+  assert.equal(requestCount(0, t), '0');
+  assert.equal(requestCount(7, t), '7');
+  assert.equal(requestCount(240, t), '240', 'RPM is not capped at the outcome window size');
+  for (const value of [undefined, null, NaN, Infinity, -1, 1.5, '7']) assert.equal(requestCount(value, t), '—');
+});
+
+test('model table uses RPM and explains both windows without hiding the sample size', () => {
+  const panel = source.slice(source.indexOf('function ModelHealth('), source.indexOf('function Capacities('));
+  assert.match(panel, /\['modelCol', 'healthCol', 'rpm', 'errorsCol', 'p95', 'lastError'\]/);
+  assert.match(panel, /requestCount\(item\.rpm, t\)/);
+  assert.doesNotMatch(panel, /item\.attempts \?\? 0\),|attemptsTitle/);
+  assert.match(panel, /h\('caption', \{ className: 'dshr-model-note' \}, t\('modelTableNote', \{ size \}\)\)/);
+  assert.match(panel, /const sampleText = \(item\) => t\('modelSamples', \{\s*size, count: requestCount\(item\.attempts, t\), scored: requestCount\(item\.scored, t\)/);
+  assert.match(panel, /type: 'button', className: 'dshr-samples-toggle', title: sampleText\(item\)/);
+  assert.match(panel, /'aria-label': t\('modelSamplesAction'/);
+  assert.match(panel, /'aria-expanded': sampleKey === key, 'aria-controls': sampleId/);
+  assert.match(panel, /onClick: \(\) => setSampleKey\(current => current === key \? null : key\)/);
+  assert.match(panel, /id: sampleId, className: 'dshr-model-note', hidden: !sampleModel/);
+  assert.ok(panel.indexOf('React.useState') < panel.indexOf('if (!healthData)'), 'hooks run before the no-data branch');
+  assert.match(source, /\.dshr-dialog \.dshr-samples-toggle:focus-visible\{outline:2px solid var\(--dsw-alias-label-primary\)/);
+  for (const key of ['rpmTitle', 'modelWindowTitle', 'modelErrorsTitle', 'modelP95Title']) assert.ok(panel.includes(`t('${key}'`), key);
+  assert.match(panel, /key: JSON\.stringify\(\[item\.provider, item\.model\]\)/);
+  assert.equal(dictionaries.en.rpm, 'RPM');
+  assert.equal(dictionaries.zh.rpm, 'RPM');
+  assert.match(dictionaries.zh.rpmTitle, /最近 60 秒.*全部用途、重试和进行中/);
+  assert.match(dictionaries.en.rpmTitle, /60 seconds.*all purposes, retries and in-flight/);
+  assert.match(dictionaries.zh.modelTableNote, /RPM：最近 60 秒.*其余统计.*\{size\}/);
+  assert.match(dictionaries.en.modelTableNote, /RPM: last 60 s.*other stats.*\{size\}/);
+  assert.match(dictionaries.zh.healthNone, /已结束.*对话/);
+  const params = { size: 100, count: 38, scored: 35 };
+  assert.match(t('modelSamples', params), /samples: 38, scored: 35/);
+  const zhSamples = dictionaries.zh.modelSamples.replace(/\{(\w+)\}/g, (_, key) => params[key]);
+  assert.match(zhSamples, /当前样本 38 次，可计分 35 次/);
+  assert.match(t('modelP95Title', { size: 100 }), /last 100.*≥20 successful samples/);
+});
+
 test('model health notes are terse key-value tokens', () => {
   assert.equal(dictionaries.zh.healthFew, '计分 {count}/{min}');
   assert.equal(dictionaries.zh.healthIdle, '空闲 {duration}');
-  assert.equal(dictionaries.zh.healthNote, '窗口 {size} 次/项 · 统计起点 {time}');
-  assert.equal(dictionaries.en.healthNote, 'Window {size}/row · since {time}');
+  assert.equal(dictionaries.zh.healthNote, '结果窗口 {size} 次/项 · 统计起点 {time}');
+  assert.equal(dictionaries.en.healthNote, 'Outcome window {size}/row · since {time}');
   assert.doesNotMatch(source, /cpuWaiting|healthTipFew|healthTipIdle/);
   assert.match(source, /`\$\{t\('statusStale'\)\} · \$\{notice\}`/);
 });
 
-test('header numbers carry status colour: load reddens, health greens, RPM and incomplete stay plain', () => {
-  // CPU and memory use the load scale; health uses the inverse scale; RPM gets no colour.
-  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), loadColor\(cpuValue\)\)/);
-  assert.match(dock, /cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), loadColor\(memoryValue\)\)/);
-  assert.match(dock, /cell\('rpm', t\('rpm'\), rpm, !recentFresh\),/);
-  assert.match(dock, /healthColored \? healthColor\(overall\.healthPercent\) : undefined/);
-  // Health reads the stable 100-attempt chat window (not the last minute, whose colour would
-  // flip as attempts slide in and out); coloured once reliable and recent, otherwise plain.
+test('header colour is tiered: a normal box stays plain, then yellow, orange, and a pulsing red', () => {
+  // CPU and memory share one ascending scale; RPM has its own; health runs the other way.
+  // Spread out of the vm realm so the arrays compare by value.
+  assert.deepEqual([...LOAD_TIERS], [50, 70, 85]);
+  assert.deepEqual([...RPM_TIERS], [30, 60, 90]);
+  assert.deepEqual([...HEALTH_TIERS], [90, 80, 75]);
+  assert.equal(ALARM_LEVEL, 3);
+  // Everything inside the normal range keeps the plain text colour: level 0.
+  for (const value of [0, 24.5, 49.9]) assert.equal(loadLevel(value), 0, String(value));
+  for (const value of [90.1, 95, 100]) assert.equal(healthLevel(value), 0, String(value));
+  assert.equal(loadLevel(null), 0);
+  assert.equal(loadLevel(undefined), 0);
+  assert.equal(healthLevel(null), 0);
+  // Load climbs 50 → 70 → 85.
+  assert.equal(loadLevel(50), 1);
+  assert.equal(loadLevel(69.9), 1);
+  assert.equal(loadLevel(70), 2);
+  assert.equal(loadLevel(84.9), 2);
+  assert.equal(loadLevel(85), 3);
+  assert.equal(loadLevel(100), 3);
+  // RPM counts are compared as reported, never clamped to 100.
+  assert.deepEqual([...([0, 29, 30, 59, 60, 89, 90, 240].map((n) => loadLevel(n, RPM_TIERS)))], [0, 0, 1, 1, 2, 2, 3, 3]);
+  // Health degrades as the rating falls: ≥90 plain, 89 → 1, 79 → 2, below 75 → 3.
+  assert.equal(healthLevel(90), 0);
+  assert.equal(healthLevel(89.9), 1);
+  assert.equal(healthLevel(80), 1);
+  assert.equal(healthLevel(79.9), 2);
+  assert.equal(healthLevel(75), 2);
+  assert.equal(healthLevel(74.9), 3);
+  assert.equal(healthLevel(0), 3);
+});
+
+test('the four figures carry only a level attribute; colouring and the alarm live in CSS', () => {
+  assert.match(dock, /'data-level': !stale && level \? String\(level\) : undefined \}, value\)/);
+  assert.doesNotMatch(dock, /textColor|style: !stale/);
+  // Level 1 yellow, level 2 orange, level 3 red and pulsing; each rule states a token-only
+  // fallback first so an unparsed color-mix still shows a colour.
+  assert.match(dockCss, /\.dshr-pill b\[data-level="1"\]\{color:var\(--dsw-alias-state-warn-primary\);color:color-mix\(/);
+  assert.match(dockCss, /\.dshr-pill b\[data-level="2"\]\{color:var\(--dsw-alias-state-warn-primary\);color:color-mix\(in srgb,var\(--dsw-alias-state-error-primary\) 45%,var\(--dsw-alias-state-warn-primary\)\)\}/);
+  assert.match(dockCss, /\.dshr-pill b\[data-level="3"\]\{color:var\(--dsw-alias-state-error-primary\);animation:dshr-alarm 1\.4s ease-in-out infinite\}/);
+  assert.match(dockCss, /@keyframes dshr-alarm\{0%,100%\{color:var\(--dsw-alias-state-error-primary\);opacity:1\}50%\{color:var\(--dsw-alias-state-warn-primary\);opacity:\.6\}\}/);
+  // The pulse alternates colour and opacity about once a second: conspicuous, never strobing.
+  assert.match(dockCss, /animation:dshr-alarm 1\.[0-9]s ease-in-out infinite/);
+  // Every colour comes from a theme token.
+  for (const rule of dockCss.split('\n').filter((line) => /data-level|dshr-alarm/.test(line))) {
+    assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|\brgb\(|\bhsl\(/i, rule);
+  }
+  // The highest level is reachable from every figure.
+  assert.match(dock, /fresh\('cpu'\) \? loadLevel\(cpuValue\) : 0/);
+  assert.match(dock, /recentFresh \? loadLevel\(recent\?\.requests, RPM_TIERS\) : 0/);
+  assert.match(dock, /healthColored \? healthLevel\(overall\.healthPercent\) : 0/);
+  // Health reads the stable 100-attempt chat window, never the one-minute ratio.
   assert.match(dock, /const overall = healthData\?\.overall;/);
   assert.match(dock, /const healthColored = valid\(overall\?\.healthPercent\) && rating\.reliable && !rating\.idle;/);
-  assert.doesNotMatch(source, /HEADER_HEALTH_MIN_SCORED|recent\?\.healthPercent, t\), !/);
-  // Header colour flips only on real thresholds: reliability after 10 scored, idle after 30 min.
+  // Stale values keep the grey rule and never receive a level.
+  assert.match(dockCss, /\.dshr-pill \[data-stale=true\]\{color:var\(--dsw-alias-label-secondary\)\}/);
+  // Reliability still gates the health colour: 10 scored, idle after 30 minutes.
   const data = (scored, idleMs) => ({ reliableAfter: 10, staleAfterMs: 1_800_000, overall: { scored, idleMs } });
   assert.equal(healthRating(data(9, 0)).reliable, false);
   assert.equal(healthRating(data(10, 0)).reliable, true);
   assert.equal(healthRating(data(10, 1_800_001)).idle, true);
-  // Stale values keep the grey rule and never receive an inline colour.
-  assert.match(dock, /style: !stale && color \? \{ color: textColor\(color\) \} : undefined/);
-  // Colour is blended with the text colour so it reads on light and dark themes.
-  assert.equal(textColor('var(--x)'), 'color-mix(in srgb, var(--x) 75%, var(--dsw-alias-label-primary))');
-  assert.equal(textColor(undefined), undefined);
-  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\}/);
 });

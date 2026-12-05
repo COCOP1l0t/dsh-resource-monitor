@@ -265,3 +265,289 @@ test('the one-minute window stays bounded under a request flood', () => {
   for (let i = 0; i < 20; i += 1) health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, { kind: 'stop' });
   assert.equal(health.snapshot().recent.finished, 5);
 });
+
+// RPM is a dispatch window shared by all models, independent of their finished-attempt rings.
+test('model RPM counts retries and all purposes, separating providers and slash-containing IDs', async () => {
+  const health = createLlmHealth({ now: () => 1000 });
+  const run = (provider, model, purpose, reason) => drain(health.listener({ provider, model, purpose }, () => stream([finish(reason)])));
+  for (let retry = 0; retry < 5; retry += 1) await run('one', 'shared', 'chat', fail('RATE_LIMIT', 429));
+  await run('one', 'shared', 'chat', { kind: 'stop' });
+  await run('one', 'shared', 'session-title', { kind: 'stop' });
+  await run('one', 'shared', 'compaction', fail('AUTH'));
+  await run('two', 'shared', 'auto-review', { kind: 'aborted' });
+  await run('one/two', 'three', 'chat', { kind: 'stop' });
+  await run('one', 'two/three', 'chat', fail('SERVER'));
+  await run('one', 'two/three', 'chat', { kind: 'stop' });
+  const view = health.snapshot({ detail: true });
+  const rows = new Map(view.models.map(row => [JSON.stringify([row.provider, row.model]), row]));
+  assert.equal(rows.size, 4, 'slash-containing IDs must not merge otherwise distinct pairs');
+  for (const [provider, model, count] of [['one', 'shared', 8], ['two', 'shared', 1], ['one/two', 'three', 1], ['one', 'two/three', 2]]) {
+    const row = rows.get(JSON.stringify([provider, model]));
+    assert.equal(row.rpm, count);
+    assert.equal(row.attempts, count);
+  }
+  assert.deepEqual(rows.get('["one","shared"]').purposes, ['chat', 'compaction', 'session-title']);
+  assert.equal(rows.get('["one","shared"]').scored, 7);
+  assert.equal(rows.get('["one","shared"]').healthPercent, 2 / 7 * 100);
+  assert.equal(rows.get('["one/two","three"]').lastFailure, null);
+  assert.equal(rows.get('["one","two/three"]').lastFailure.code, 'SERVER');
+  assert.equal(view.recent.requests, view.models.reduce((sum, row) => sum + row.rpm, 0));
+});
+
+test('the first in-flight model is visible at listener entry without fabricated outcomes', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const request = {
+    provider: 'p', model: 'm', purpose: 'compaction',
+    messages: [{ role: 'user', content: 'private-prompt' }],
+    credentials: { apiKey: 'private-key' },
+  };
+  let calls = 0;
+  const source = health.listener(request, () => {
+    calls += 1;
+    const view = health.snapshot({ detail: true });
+    assert.equal(view.recent.requests, 1, 'count before calling downstream middleware');
+    assert.deepEqual(view.models, [{
+      provider: 'p', model: 'm', purposes: ['compaction'], rpm: 1,
+      success: 0, failure: 0, config: 0, refused: 0, aborted: 0,
+      attempts: 0, scored: 0, healthPercent: null, p50Ms: null, p95Ms: null,
+      lastFailure: null, since: null, lastAt: null, idleMs: null,
+    }]);
+    assert.deepEqual(view.purposes, [], 'purpose outcome scopes still begin at finish');
+    assert.equal(view.overall.attempts, 0);
+    assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success + bucket.failure, 0), 0);
+    assert.doesNotMatch(JSON.stringify(view), /private-prompt|private-key|credentials|messages/);
+    return stream([finish({ kind: 'stop' })]);
+  });
+  assert.equal(calls, 1);
+  clock = 1000;
+  await drain(source);
+  const row = health.snapshot({ detail: true }).models[0];
+  assert.equal(row.rpm, 1, 'finish does not count as another dispatch');
+  assert.equal(row.attempts, 1);
+  assert.equal(row.p50Ms, 1000);
+  assert.equal(row.idleMs, 0);
+});
+
+test('new sends touch model ordering but never reset finished health idle time', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  await drain(health.listener({ provider: 'p', model: 'old' }, () => stream([finish(fail('SERVER'))])));
+  clock = 1000;
+  await drain(health.listener({ provider: 'p', model: 'new' }, () => stream([finish({ kind: 'stop' })])));
+  clock = 2 * 60 * 60_000;
+  const before = health.snapshot({ detail: true }).models.find(row => row.model === 'old');
+  assert.equal(before.rpm, 0, 'idle model keeps its health outcome but has zero RPM');
+  const inFlight = health.listener({ provider: 'p', model: 'old' }, () => stream([finish({ kind: 'stop' })]));
+  const [row] = health.snapshot({ detail: true }).models;
+  assert.equal(row.model, 'old', 'dispatch activity moves a model to the top');
+  assert.equal(row.rpm, 1);
+  assert.deepEqual({ ...row, rpm: 0 }, before, 'sending changes no finished-attempt statistics');
+  assert.equal(row.idleMs, clock);
+  clock += 1000;
+  await drain(inFlight);
+  const settled = health.snapshot({ detail: true }).models[0];
+  assert.equal(settled.attempts, 2);
+  assert.equal(settled.healthPercent, 50);
+  assert.equal(settled.idleMs, 0);
+});
+
+test('finishing after more than a minute records health without refreshing model RPM', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const inFlight = health.listener({ provider: 'p', model: 'slow' }, () => stream([finish({ kind: 'stop' })]));
+  clock = 61_000;
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].rpm, 0);
+  assert.equal(view.models[0].attempts, 0);
+  assert.equal(view.models[0].idleMs, null);
+  await drain(inFlight);
+  view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].rpm, 0);
+  assert.equal(view.models[0].attempts, 1);
+  assert.equal(view.models[0].p50Ms, 61_000);
+  assert.equal(view.models[0].healthPercent, 100);
+  assert.equal(view.recent.requests, 0);
+  assert.equal(view.recent.finished, 1, 'the finish window remains independent of sends');
+});
+
+test('model RPM can exceed 100 without changing the capped health and latency windows', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  for (let i = 0; i < 150; i += 1) {
+    const source = health.listener({ provider: 'p', model: 'busy' }, () => stream([finish(i < 50 ? fail('SERVER') : { kind: 'stop' })]));
+    clock += 10;
+    await drain(source);
+  }
+  const view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].rpm, 150);
+  assert.equal(view.models[0].attempts, 100);
+  assert.equal(view.models[0].scored, 100);
+  assert.equal(view.models[0].healthPercent, 100);
+  assert.equal(view.models[0].failure, 0);
+  assert.equal(view.models[0].lastFailure, null, 'the first 50 failures aged out by outcome count only');
+  assert.equal(view.models[0].p50Ms, 10);
+  assert.equal(view.models[0].p95Ms, 10);
+  assert.equal(view.overall.attempts, 100);
+  assert.equal(view.recent.requests, 150);
+  assert.equal(view.recent.failure, 50);
+});
+
+test('model RPM expires exactly at recentMs, including the default sixty-second boundary', () => {
+  for (const recentMs of [60_000, 250]) {
+    let clock = 0;
+    const health = createLlmHealth({ now: () => clock, ...(recentMs === 60_000 ? {} : { recentMs }) });
+    const send = () => health.listener({ provider: 'p', model: 'm' }, () => stream([]));
+    send();
+    clock = 1;
+    send();
+    clock = recentMs - 1;
+    assert.equal(health.snapshot({ detail: true }).models[0].rpm, 2);
+    clock = recentMs;
+    let view = health.snapshot({ detail: true });
+    assert.equal(view.models[0].rpm, 1, 'the left endpoint is excluded');
+    assert.equal(view.recent.requests, 1);
+    send();
+    assert.equal(health.snapshot({ detail: true }).models[0].rpm, 2, 'the right endpoint is included');
+    clock += 1;
+    assert.equal(health.snapshot({ detail: true }).models[0].rpm, 1);
+    clock += recentMs;
+    view = health.snapshot({ detail: true });
+    assert.equal(view.models[0].rpm, 0);
+    assert.equal(view.models[0].attempts, 0);
+    assert.equal(view.models[0].healthPercent, null);
+    assert.equal(view.recent.requests, 0);
+  }
+});
+
+test('a shared recentCap limits sends across all models rather than per model', () => {
+  const health = createLlmHealth({ now: () => 0, recentCap: 5 });
+  const send = model => health.listener({ provider: 'p', model }, () => stream([]));
+  for (let i = 0; i < 20; i += 1) send('first');
+  for (let i = 0; i < 3; i += 1) send('second');
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.recent.requests, 5);
+  assert.deepEqual(view.models.map(row => [row.model, row.rpm]), [['first', 2], ['second', 3]]);
+  send('third'); send('third');
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => [row.model, row.rpm]), [['first', 0], ['second', 3], ['third', 2]]);
+  assert.equal(view.models.reduce((sum, row) => sum + row.rpm, 0), view.recent.requests);
+  assert.ok(view.models.every(row => row.attempts === 0));
+});
+
+test('model eviction and recreation reuse retained sends without resurrecting evicted outcomes', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock, maxModels: 2, recentCap: 4 });
+  const send = model => health.listener({ provider: 'p', model }, () => stream([finish({ kind: 'stop' })]));
+  const old = send('old');
+  await drain(old);
+  clock += 1;
+  const slow = send('slow');
+  clock += 1;
+  send('new'); // Evicts old; its send still belongs to the shared recent window.
+  let view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => row.model), ['new', 'slow']);
+  assert.equal(view.recent.requests, 3);
+  clock += 1;
+  send('old'); // Evicts slow, recreating old with an empty outcome ring.
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => [row.model, row.rpm, row.attempts]), [['old', 2, 0], ['new', 1, 0]]);
+  clock += 1;
+  await drain(slow); // An evicted in-flight scope is recreated on finish, with its original dispatch RPM.
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => [row.model, row.rpm, row.attempts]), [['slow', 1, 1], ['old', 2, 0]]);
+  assert.equal(view.recent.requests, 4, 'finishing an evicted scope does not insert another send');
+  clock += 1;
+  send('old'); // Shared cap drops its oldest send, leaving two, not three.
+  view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].model, 'old');
+  assert.equal(view.models[0].rpm, 2);
+  assert.equal(view.models[1].rpm, 1);
+  clock = 60_001;
+  await drain(old); // Reobserving its finished stream cannot restore the evicted outcome.
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => [row.model, row.rpm, row.attempts]), [['old', 2, 0], ['slow', 0, 1]]);
+  assert.equal(view.recent.requests, 3);
+});
+
+test('dispatch activity protects a model from idle eviction without making its health fresh', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock, maxModels: 2 });
+  const send = model => health.listener({ provider: 'p', model }, () => stream([finish({ kind: 'stop' })]));
+  await drain(send('old'));
+  clock = 10;
+  send('other');
+  clock = 20;
+  send('old');
+  clock = 30;
+  send('new');
+  const rows = health.snapshot({ detail: true }).models;
+  assert.deepEqual(rows.map(row => row.model), ['new', 'old']);
+  assert.equal(rows[1].idleMs, 30);
+  assert.equal(rows[1].rpm, 2);
+  assert.equal(rows[1].attempts, 1);
+});
+
+test('the default model scope limit stays at 64 and detail rows stay at 12 under dispatch flood', () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const send = model => health.listener({ provider: 'p', model }, () => stream([]));
+  health.record({ provider: 'p', model: 'm0', purpose: 'chat', startedAt: 0 }, { kind: 'stop' });
+  clock = 1;
+  health.record({ provider: 'p', model: 'm1', purpose: 'chat', startedAt: 1 }, { kind: 'stop' });
+  for (let i = 2; i <= 64; i += 1) { clock += 1; send(`m${i}`); }
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.models.length, 12);
+  assert.deepEqual(view.models.map(row => row.model), Array.from({ length: 12 }, (_, i) => `m${64 - i}`));
+  clock += 1;
+  send('m1');
+  view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].attempts, 1, 'the second-oldest scope is still retained at a 64-scope cap');
+  assert.equal(view.models[0].idleMs, clock - 1);
+  clock += 1;
+  send('m0');
+  view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].model, 'm0');
+  assert.equal(view.models[0].attempts, 0, 'the oldest scope was evicted at dispatch, before any finish');
+  assert.equal(view.models[0].rpm, 1);
+  assert.equal(view.models.length, 12);
+});
+
+test('compact snapshots keep the same payload shape even when dispatch creates a model', () => {
+  const health = createLlmHealth({ now: () => 0 });
+  health.listener({ provider: 'p', model: 'm' }, () => stream([]));
+  const view = health.snapshot();
+  assert.deepEqual(Object.keys(view).sort(), ['minAttempts', 'overall', 'primaryPurpose', 'recent', 'reliableAfter', 'staleAfterMs', 'trackingSince', 'windowSize']);
+  assert.equal(view.recent.requests, 1);
+  assert.doesNotMatch(JSON.stringify(view), /"rpm"|"models"|"purposes"|"timeline"/);
+});
+
+test('repeated stream observation and disposal never duplicate or resurrect model RPM', async () => {
+  const health = createLlmHealth({ now: () => 0 });
+  const replayable = { [Symbol.asyncIterator]: () => stream([text, finish({ kind: 'stop' }), finish(fail('SERVER'))]) };
+  const observed = health.listener({ provider: 'p', model: 'm' }, () => replayable);
+  assert.equal(health.snapshot({ detail: true }).models[0].rpm, 1);
+  await drain(observed);
+  await drain(observed);
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.models[0].rpm, 1);
+  assert.equal(view.models[0].attempts, 1);
+  assert.equal(view.models[0].failure, 0);
+  const pending = health.listener({ provider: 'p', model: 'pending' }, () => replayable);
+  assert.equal(health.snapshot().recent.requests, 2);
+  health.dispose();
+  health.dispose();
+  await drain(pending);
+  await drain(observed);
+  let calls = 0;
+  assert.equal(health.listener({ provider: 'p', model: 'after-dispose' }, () => { calls += 1; return replayable; }), replayable);
+  assert.equal(calls, 1);
+  health.record({ provider: 'p', model: 'ignored', purpose: 'chat' }, { kind: 'stop' });
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models, []);
+  assert.deepEqual(view.purposes, []);
+  assert.equal(view.overall.attempts, 0);
+  assert.equal(view.recent.requests, 0);
+  assert.equal(view.recent.finished, 0);
+  assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success + bucket.failure, 0), 0);
+});

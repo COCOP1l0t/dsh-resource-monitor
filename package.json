@@ -1,18 +1,37 @@
 {
-  "name": "@caminowang/dsh-resource-monitor",
+  "name": "@cocop1l0t/dsh-resource-monitor",
   "version": "0.1.1",
   "description": "Lightweight Linux resource monitor for DSH: live status strip, resource dashboard, disk capacity and top processes.",
-  "private": true,
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "system-monitor",
+    "linux"
+  ],
+  "license": "MIT",
   "type": "module",
-  "license": "UNLICENSED",
   "engines": {
     "dsh": ">=0.2.2-rc.5 <0.3.0-0"
   },
   "repository": {
     "type": "git",
-    "url": "git+ssh://git@git.woa.com/caminowang/dsh-resource-monitor.git"
+    "url": "git+https://github.com/COCOP1l0t/dsh-resource-monitor.git"
   },
-  "homepage": "https://git.woa.com/caminowang/dsh-resource-monitor",
+  "homepage": "https://github.com/COCOP1l0t/dsh-resource-monitor",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -20,6 +39,7 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "LICENSE",
     "index.js",
     "client.js",
     "host",
@@ -40,15 +60,5 @@
   "scripts": {
     "test": "node --test test/*.test.js",
     "check": "node scripts/check.mjs"
-  },
-  "dsh": {
-    "bundle": {
-      "patch": "./cordis.patch.yml"
-    },
-    "client": {
-      "platform": "web",
-      "immediately": true,
-      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale"]
-    }
   }
 }
