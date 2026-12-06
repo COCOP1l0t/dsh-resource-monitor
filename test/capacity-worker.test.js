@@ -47,6 +47,28 @@ test('worker rejects symlink retargeting and a mount changed while statfs was in
   }), { code: 'INVALID_TARGET' });
 });
 
+test('generic remote/FUSE mount removal rejects parent capacity and denied verification stays local', async () => {
+  for (const fsType of ['nfs', 'cifs', 'zfs', 'fuse.sshfs', 'fuse.dop-fuse']) {
+    const text = `1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /remote rw - ${fsType} storage rw`;
+    const identity = discoverCapacityTargets(text).find(item => item.path === '/remote')[CAPACITY_MOUNT];
+    let calls = 0;
+    await assert.rejects(sampleCapacity('/remote', identity, {
+      realpath: async path => path, readFile: async () => text.split('\n')[0],
+      statfs: async () => { calls++; return stat; },
+    }), { code: 'UNMOUNTED' });
+    assert.equal(calls, 0);
+    await assert.rejects(sampleCapacity('/remote', identity, {
+      realpath: async path => path,
+      readFile: async () => { throw Object.assign(new Error('denied'), { code: 'EACCES' }); },
+      statfs: async () => { calls++; return stat; },
+    }), { code: 'EACCES' });
+    assert.equal(calls, 0);
+  }
+  await assert.rejects(sampleCapacity(`/${'a'.repeat(4096)}`, null, {
+    realpath: async () => assert.fail('invalid paths must fail before target I/O'),
+  }), { code: 'INVALID_TARGET' });
+});
+
 function runWorker(path, expectedMount) {
   return new Promise((resolveResult, reject) => {
     const child = fork(new URL('../host/capacity-worker.js', import.meta.url), [path, JSON.stringify(expectedMount)], {

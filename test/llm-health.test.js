@@ -10,8 +10,9 @@ async function* stream(chunks, { throwAfter } = {}) {
 const drain = async (iterable) => { const out = []; for await (const chunk of iterable) out.push(chunk); return out; };
 const finish = (reason) => ({ type: 'finish', reason });
 const text = { type: 'text-delta', text: 'hi' };
+const emptyRecent = { windowMs: 60_000, finished: 0, success: 0, failure: 0, config: 0, refused: 0, aborted: 0, scored: 0, healthPercent: null };
 
-test('finish reasons split into scored success/failure and unscored config, refusal and cancellation', () => {
+test('finish reasons preserve separate success, failure, config, refusal and cancellation categories', () => {
   for (const kind of ['stop', 'tool-calls', 'max-tokens']) assert.equal(classifyFinish({ kind }), 'success');
   assert.equal(classifyFinish({ kind: 'aborted', failure: { code: 'ABORTED' } }), 'aborted');
   for (const code of ['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED', 'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'INVALID_RESPONSE', 'PI_AI_ERROR', 'UNKNOWN', 'SOMETHING_NEW']) {
@@ -105,7 +106,7 @@ test('waterfall listener calls next exactly once and keeps no request data', asy
   assert.deepEqual(view.models.map(item => [item.provider, item.model, item.purposes]), [['p', 'm', ['chat']]]);
 });
 
-test('health is success / (success + provider failures) over the most recent attempts, from the first one', async () => {
+test('count-window health is success / (success + all errors), from the first finished attempt', async () => {
   let clock = 10 * 60_000;
   const health = createLlmHealth({ now: () => clock, windowSize: 30 });
   const run = (reason, purpose) => drain(health.listener({ provider: 'aihub', model: 'flash', purpose }, () => stream([finish(reason)])));
@@ -122,21 +123,22 @@ test('health is success / (success + provider failures) over the most recent att
   let view = health.snapshot({ detail: true });
   assert.deepEqual(
     { success: view.overall.success, failure: view.overall.failure, config: view.overall.config, refused: view.overall.refused, aborted: view.overall.aborted, scored: view.overall.scored, attempts: view.overall.attempts },
-    { success: 4, failure: 1, config: 1, refused: 1, aborted: 1, scored: 5, attempts: 8 },
+    { success: 4, failure: 1, config: 1, refused: 1, aborted: 1, scored: 7, attempts: 8 },
   );
   // Background purposes stay out of the headline but appear per purpose and per model.
-  assert.equal(view.models[0].attempts, 9);
+  assert.deepEqual([view.models[0].attempts, view.models[0].scored, view.models[0].healthPercent], [9, 8, 5 / 8 * 100]);
   assert.deepEqual(view.models[0].purposes, ['chat', 'session-title']);
-  assert.equal(view.overall.healthPercent, 4 / 5 * 100);
+  assert.equal(view.overall.healthPercent, 4 / 7 * 100);
+  assert.deepEqual(view.purposes.map(row => [row.purpose, row.scored, row.healthPercent]).sort(), [['chat', 7, 4 / 7 * 100], ['session-title', 1, 100]]);
   assert.deepEqual(view.overall.lastFailure, { at: clock, kind: 'refused', code: 'QUOTA' });
   assert.equal(view.overall.since, 10 * 60_000);
   assert.deepEqual(view.purposes.map(item => [item.purpose, item.attempts]).sort(), [['chat', 8], ['session-title', 1]]);
   assert.equal(view.timeline.length, 60);
   assert.equal(view.timeline.at(-1).success, 5);
-  // A quiet hour does not blank the rating: the window is by count, not by time.
+  // A quiet hour does not blank the count-window rating; recent health expires separately.
   clock += 2 * 60 * 60_000;
   view = health.snapshot({ detail: true });
-  assert.equal(view.overall.healthPercent, 80);
+  assert.equal(view.overall.healthPercent, 4 / 7 * 100);
   assert.equal(view.models[0].attempts, 9);
   assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success, 0), 0, 'the chart is still the last hour');
   // Thirty newer attempts push every older outcome out of the window.
@@ -155,13 +157,96 @@ test('health is success / (success + provider failures) over the most recent att
   assert.equal(health.snapshot().overall.attempts, 0);
 });
 
-test('only cancelled or unscored attempts leave the rating empty', async () => {
-  const health = createLlmHealth();
-  health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, { kind: 'aborted' });
-  health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, fail('AUTH', 401));
-  const { overall } = health.snapshot();
-  assert.equal(overall.attempts, 2);
-  assert.equal(overall.healthPercent, null);
+test('only cancellations and in-flight requests leave count and recent health empty', async () => {
+  const health = createLlmHealth({ now: () => 1000 });
+  for (const reason of [{ kind: 'aborted' }, fail('ABORTED')]) {
+    await drain(health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)])));
+  }
+  const pending = health.listener({ provider: 'p', model: 'm' }, () => stream([text, finish({ kind: 'stop' })]))[Symbol.asyncIterator]();
+  await pending.next();
+  const view = health.snapshot({ detail: true });
+  const cancelled = { ...emptyRecent, finished: 2, aborted: 2 };
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.attempts, row.scored, row.healthPercent], [2, 0, null]);
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [null, null, null]);
+  }
+  for (const row of [view.overall, ...view.models]) assert.deepEqual(row.recent, cancelled);
+  assert.deepEqual(view.recent, { ...cancelled, requests: 3 });
+  await pending.return();
+});
+
+test('configuration or refusal errors alone produce zero health, not an empty rating', () => {
+  for (const codes of [['AUTH'], ['QUOTA'], ['CONTENT_REFUSED'], ['AUTH', 'QUOTA']]) {
+    const health = createLlmHealth({ now: () => 1000 });
+    for (const code of codes) health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, fail(code));
+    const view = health.snapshot({ detail: true });
+    const config = codes.filter(code => code === 'AUTH').length;
+    const expected = { ...emptyRecent, finished: codes.length, config, refused: codes.length - config, scored: codes.length, healthPercent: 0 };
+    for (const row of [view.overall, ...view.models, ...view.purposes]) {
+      assert.deepEqual([row.attempts, row.failure, row.scored, row.healthPercent], [codes.length, 0, codes.length, 0]);
+      assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [null, null, null]);
+    }
+    for (const row of [view.overall, ...view.models]) assert.deepEqual(row.recent, expected);
+    assert.deepEqual(view.recent, { ...expected, requests: 0 });
+  }
+});
+
+test('one success plus SERVER, AUTH and QUOTA scores 25 percent, excludes aborts and expires each category once', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  for (const [ms, reason] of [[100, { kind: 'stop' }], [1000, fail('SERVER')], [2000, fail('AUTH')], [3000, fail('QUOTA')], [4000, { kind: 'aborted' }]]) {
+    const source = health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)]));
+    clock += ms;
+    await drain(source);
+  }
+  let view = health.snapshot({ detail: true });
+  const expected = { ...emptyRecent, finished: 5, success: 1, failure: 1, config: 1, refused: 1, aborted: 1, scored: 4, healthPercent: 25 };
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.attempts, row.scored, row.healthPercent], [5, 4, 25]);
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [100, 100, null], 'only the successful attempt contributes latency');
+  }
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, expected);
+    assert.deepEqual(row.lastFailure, { at: 6100, kind: 'refused', code: 'QUOTA' });
+  }
+  assert.deepEqual(view.recent, { ...expected, requests: 5 });
+  assert.deepEqual(view.timeline.at(-1), { at: 0, success: 1, failure: 1, config: 1, refused: 1, aborted: 1 }, 'historical categories remain disjoint, not pre-aggregated');
+  clock = 60_099;
+  assert.deepEqual(health.snapshot().overall.recent, expected);
+  for (const [at, requests, remaining] of [
+    [60_100, 3, { finished: 4, failure: 1, config: 1, refused: 1, aborted: 1, scored: 3, healthPercent: 0 }],
+    [61_100, 2, { finished: 3, config: 1, refused: 1, aborted: 1, scored: 2, healthPercent: 0 }],
+    [63_100, 1, { finished: 2, refused: 1, aborted: 1, scored: 1, healthPercent: 0 }],
+    [66_100, 0, { finished: 1, aborted: 1 }],
+    [70_100, 0, {}],
+  ]) {
+    clock = at;
+    view = health.snapshot({ detail: true });
+    for (const recent of [view.overall.recent, ...view.models.map(row => row.recent)]) assert.deepEqual(recent, { ...emptyRecent, ...remaining });
+    assert.deepEqual(view.recent, { ...emptyRecent, ...remaining, requests });
+    for (const row of [view.overall, ...view.models, ...view.purposes]) {
+      assert.deepEqual([row.attempts, row.scored, row.healthPercent], [5, 4, 25], 'minute expiry leaves count-window health intact');
+      assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [100, 100, null], 'minute expiry leaves the success-only latency window intact');
+    }
+  }
+});
+
+test('unknown error codes remain generic failures in count, recent, history and raw metadata', () => {
+  const health = createLlmHealth({ now: () => 1000 });
+  const meta = { provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 };
+  health.record(meta, { kind: 'stop' });
+  health.record(meta, fail('SOMETHING_NEW'));
+  const view = health.snapshot({ detail: true });
+  const expected = { ...emptyRecent, finished: 2, success: 1, failure: 1, scored: 2, healthPercent: 50 };
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.failure, row.config, row.refused, row.scored, row.healthPercent], [1, 0, 0, 2, 50]);
+  }
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, expected);
+    assert.deepEqual(row.lastFailure, { at: 1000, kind: 'failure', code: 'SOMETHING_NEW' });
+  }
+  assert.deepEqual(view.recent, { ...expected, requests: 0 });
+  assert.deepEqual(view.timeline.at(-1), { at: 0, success: 1, failure: 1, config: 0, refused: 0, aborted: 0 });
 });
 
 test('scope memory stays bounded', () => {
@@ -212,6 +297,181 @@ test('the snapshot reports idle time, reliability and sample-gated p95', () => {
   assert.deepEqual({ reliableAfter, staleAfterMs }, { reliableAfter: 10, staleAfterMs: 30 * 60_000 });
 });
 
+test('mean latency differs from nearest-rank p50 and follows finished-attempt eviction, not RPM', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock, windowSize: 3 });
+  const run = async (ms, reason = { kind: 'stop' }) => {
+    const source = health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)]));
+    clock += ms;
+    await drain(source);
+  };
+  const check = (meanMs, p50Ms) => {
+    const view = health.snapshot({ detail: true });
+    for (const row of [view.overall, ...view.models, ...view.purposes]) {
+      assert.equal(row.meanMs, meanMs);
+      assert.equal(row.p50Ms, p50Ms);
+      assert.equal(row.p95Ms, null);
+    }
+    return view;
+  };
+  await run(100);
+  await run(200, { kind: 'tool-calls' });
+  await run(900, { kind: 'max-tokens' });
+  let view = check(400, 200);
+  assert.equal(view.models[0].rpm, 3);
+  clock += 2 * 60_000;
+  view = check(400, 200);
+  assert.equal(view.models[0].rpm, 0, 'expiry of the send window cannot erase latency samples');
+  assert.equal(view.recent.finished, 0);
+  await run(400);
+  check(500, 400); // [200, 900, 400], not the four successful requests ever seen.
+  await run(10_000, fail('SERVER'));
+  check(650, 400); // [900, 400, failure]: failures occupy the same finished-attempt ring.
+  await run(10_000, { kind: 'aborted' });
+  check(400, 400);
+  await run(10_000, fail('AUTH'));
+  view = check(null, null);
+  assert.equal(view.models[0].attempts, 3);
+  assert.equal(view.models[0].success, 0, 'evicted successes cannot survive in a separate latency window');
+});
+
+test('mean and p50 isolate provider/model pairs while including each model’s background purposes', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const run = async (provider, model, purpose, ms) => {
+    const source = health.listener({ provider, model, purpose }, () => stream([finish({ kind: 'stop' })]));
+    clock += ms;
+    await drain(source);
+  };
+  await run('one', 'shared', 'chat', 100);
+  await run('one', 'shared', 'session-title', 200);
+  await run('one', 'shared', 'compaction', 900);
+  await run('two', 'shared', 'auto-review', 50);
+  await run('two', 'shared', 'chat', 200);
+  await run('one', 'other', 'chat', 600);
+  const view = health.snapshot({ detail: true });
+  assert.deepEqual(view.models.map(row => [row.provider, row.model, row.meanMs, row.p50Ms]).sort(), [
+    ['one', 'other', 600, 600], ['one', 'shared', 400, 200], ['two', 'shared', 125, 50],
+  ]);
+  assert.deepEqual([view.overall.meanMs, view.overall.p50Ms], [300, 200], 'the headline remains chat-only');
+  assert.deepEqual(view.purposes.map(row => [row.purpose, row.meanMs, row.p50Ms]).sort(), [
+    ['auto-review', 50, 50], ['chat', 300, 200], ['compaction', 900, 900], ['session-title', 200, 200],
+  ]);
+});
+
+test('empty and in-flight latency samples stay null until the successful finish chunk', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.overall.meanMs, null);
+  assert.equal(view.overall.p50Ms, null);
+  const pending = health.listener({ provider: 'p', model: 'm' }, () => stream([text, finish({ kind: 'stop' })]))[Symbol.asyncIterator]();
+  await pending.next();
+  clock = 60_001;
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.equal(row.meanMs, null);
+    assert.equal(row.p50Ms, null);
+    assert.equal(row.attempts, 0);
+  }
+  assert.deepEqual(view.purposes, []);
+  assert.equal(view.models[0].rpm, 0, 'a long in-flight request is neither a sample nor recent RPM');
+  await pending.next();
+  await pending.return();
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.equal(row.meanMs, 60_001);
+    assert.equal(row.p50Ms, 60_001);
+    assert.equal(row.attempts, 1);
+  }
+  const second = health.listener({ provider: 'p', model: 'm' }, () => stream([finish({ kind: 'stop' })]));
+  clock += 500_000;
+  assert.equal(health.snapshot().overall.meanMs, 60_001, 'a new unfinished request never inflates the mean');
+  await second[Symbol.asyncIterator]().return();
+  assert.equal(health.snapshot().overall.meanMs, 60_001, 'cancelling it adds no latency sample');
+});
+
+test('failures, cancellations, configuration errors and refusals never contribute latency', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  for (const reason of [fail('SERVER'), { kind: 'aborted' }, fail('ABORTED'), fail('AUTH'), fail('QUOTA')]) {
+    const source = health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)]));
+    clock += 10_000;
+    await drain(source);
+  }
+  let view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [null, null, null]);
+    assert.deepEqual([row.failure, row.aborted, row.config, row.refused], [1, 2, 1, 1]);
+  }
+  const source = health.listener({ provider: 'p', model: 'm' }, () => stream([finish({ kind: 'stop' })]));
+  clock += 100;
+  await drain(source);
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [100, 100, null]);
+  }
+});
+
+test('latency retains zero but excludes missing, non-finite, negative and overflowing durations', () => {
+  const health = createLlmHealth({ now: () => 1000 });
+  const meta = { provider: 'p', model: 'm', purpose: 'chat' };
+  const invalid = [
+    [undefined, 1000], [null, 1000], ['900', 1000], [NaN, 1000],
+    [Infinity, 1000], [-Infinity, 1000], [1001, 1000],
+    [0, NaN], [0, Infinity], [0, -Infinity], [0, '1000'],
+    [-Number.MAX_VALUE, Number.MAX_VALUE],
+  ];
+  for (const [startedAt, finishedAt] of invalid) health.record({ ...meta, startedAt }, { kind: 'stop' }, finishedAt);
+  let view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [null, null, null]);
+    assert.equal(row.success, invalid.length, 'an unusable clock does not change a successful outcome');
+  }
+  health.record({ ...meta, startedAt: 1000 }, { kind: 'stop' }, 1000);
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [0, 0, null], 'zero is a real latency sample');
+  }
+  health.record({ ...meta, startedAt: 900 }, { kind: 'stop' }, 1000);
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [50, 0, null], 'invalid durations cannot dilute valid samples');
+  }
+});
+
+test('mean stays finite when the sum of valid latencies overflows', () => {
+  for (const samples of [[Number.MAX_VALUE, Number.MAX_VALUE], [Number.MAX_VALUE, 0, Number.MAX_VALUE / 2]]) {
+    const health = createLlmHealth({ now: () => 0 });
+    for (const ms of samples) health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: -ms }, { kind: 'stop' }, 0);
+    const expected = samples.length === 2 ? Number.MAX_VALUE : Number.MAX_VALUE / 2;
+    const view = health.snapshot({ detail: true });
+    assert.equal(samples.reduce((sum, ms) => sum + ms, 0), Infinity, 'a naive sum would overflow');
+    for (const row of [view.overall, ...view.models, ...view.purposes]) {
+      assert.ok(Number.isFinite(row.meanMs));
+      assert.equal(row.meanMs, expected);
+      assert.equal(row.p50Ms, expected);
+    }
+  }
+});
+
+test('invalid durations do not count toward the twenty-sample p95 threshold', () => {
+  const health = createLlmHealth({ now: () => 1000 });
+  const meta = { provider: 'p', model: 'm', purpose: 'chat' };
+  for (let i = 0; i < 19; i += 1) health.record({ ...meta, startedAt: 900 - i }, { kind: 'stop' }, 1000);
+  health.record({ ...meta, startedAt: 1001 }, { kind: 'stop' }, 1000);
+  health.record({ ...meta, startedAt: -Number.MAX_VALUE }, { kind: 'stop' }, Number.MAX_VALUE);
+  let view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [109, 109, null]);
+  }
+  health.record({ ...meta, startedAt: 500 }, { kind: 'stop' }, 1000);
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models, ...view.purposes]) {
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [128.55, 109, 118]);
+  }
+});
+
 test('the hourly chart reuses slots after an hour instead of double-counting', () => {
   let clock = 0;
   const health = createLlmHealth({ now: () => clock });
@@ -244,8 +504,8 @@ test('the one-minute window counts requests sent and the success rate of every p
   await run(fail('AUTH'), 'compaction');
   let recent = health.snapshot().recent;
   assert.equal(recent.requests, 4, 'every purpose and every outcome is a request sent');
-  assert.equal(recent.scored, 3);
-  assert.ok(Math.abs(recent.healthPercent - 200 / 3) < 1e-9);
+  assert.equal(recent.scored, 4);
+  assert.equal(recent.healthPercent, 50, 'the compaction AUTH error counts alongside the chat provider failure');
   // A request still streaming is already sent but not yet finished.
   const iterator = health.listener({ provider: 'p', model: 'm' }, () => stream([text, finish({ kind: 'stop' })]))[Symbol.asyncIterator]();
   recent = health.snapshot().recent;
@@ -264,6 +524,207 @@ test('the one-minute window stays bounded under a request flood', () => {
   const health = createLlmHealth({ now: () => 0, recentCap: 5 });
   for (let i = 0; i < 20; i += 1) health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 }, { kind: 'stop' });
   assert.equal(health.snapshot().recent.finished, 5);
+});
+
+test('nested recent separates primary-purpose health from per-model and global all-purpose health', async () => {
+  let clock = 1000;
+  const health = createLlmHealth({ now: () => clock, minAttempts: 10 });
+  const run = (provider, purpose, reason) => drain(health.listener({ provider, model: 'shared', purpose }, () => stream([finish(reason)])));
+  await run('one', 'chat', { kind: 'stop' });
+  clock += 1000;
+  await run('one', 'session-title', fail('SERVER'));
+  clock += 1000;
+  await run('one', 'compaction', fail('AUTH'));
+  clock += 1000;
+  await run('two', 'compaction', fail('QUOTA'));
+  clock += 1000;
+  await run('two', 'compaction', { kind: 'stop' });
+  clock += 1000;
+  await run('two', 'chat', fail('AUTH'));
+  const view = health.snapshot({ detail: true });
+  assert.deepEqual(view.overall.recent, { ...emptyRecent, finished: 2, success: 1, config: 1, scored: 2, healthPercent: 50 });
+  const one = view.models.find(row => row.provider === 'one');
+  const two = view.models.find(row => row.provider === 'two');
+  assert.deepEqual(one.recent, { ...emptyRecent, finished: 3, success: 1, failure: 1, config: 1, scored: 3, healthPercent: 1 / 3 * 100 });
+  assert.deepEqual(two.recent, { ...emptyRecent, finished: 3, success: 1, config: 1, refused: 1, scored: 3, healthPercent: 1 / 3 * 100 });
+  assert.deepEqual(view.recent, { ...emptyRecent, requests: 6, finished: 6, success: 2, failure: 1, config: 2, refused: 1, scored: 6, healthPercent: 2 / 6 * 100 });
+  assert.equal(view.overall.healthPercent, null, 'the legacy minAttempts gate still applies only to the count API');
+  assert.ok(view.models.every(row => row.healthPercent === null));
+  assert.deepEqual(health.snapshot().overall.recent, view.overall.recent, 'compact and detailed primary summaries agree');
+  assert.deepEqual(health.snapshot().recent, view.recent);
+  assert.ok(view.purposes.every(row => row.recent === undefined), 'purpose summaries remain count based');
+
+  const custom = createLlmHealth({ now: () => clock, primaryPurpose: 'compaction' });
+  custom.record({ provider: 'p', model: 'm', purpose: 'chat' }, fail('AUTH'));
+  custom.record({ provider: 'p', model: 'm', purpose: 'compaction' }, fail('QUOTA'));
+  custom.record({ provider: 'p', model: 'm', purpose: 'compaction' }, { kind: 'stop' });
+  assert.deepEqual(custom.snapshot().overall.recent, { ...emptyRecent, finished: 2, success: 1, refused: 1, scored: 2, healthPercent: 50 });
+  assert.equal(custom.snapshot({ detail: true }).models[0].recent.healthPercent, 1 / 3 * 100);
+});
+
+test('recent health changes as failure then success expire while count and latency samples persist', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const source = reason => health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)]));
+  await drain(source(fail('SERVER')));
+  let view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.equal(row.recent.healthPercent, 0, 'one provider failure is a real zero, never an empty rating');
+  }
+  clock = 10_000;
+  const success = source({ kind: 'stop' });
+  clock = 20_000;
+  await drain(success);
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) assert.equal(row.recent.healthPercent, 50);
+  clock = 59_999;
+  assert.equal(health.snapshot().overall.recent.healthPercent, 50);
+  clock = 60_000;
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, { ...emptyRecent, finished: 1, success: 1, scored: 1, healthPercent: 100 });
+  }
+  clock = 79_999;
+  assert.equal(health.snapshot().overall.recent.healthPercent, 100);
+  clock = 80_000;
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, emptyRecent, 'the exact left endpoint expires without a new request');
+    assert.deepEqual([row.attempts, row.success, row.failure, row.scored, row.healthPercent], [2, 1, 1, 2, 50]);
+    assert.deepEqual([row.meanMs, row.p50Ms, row.p95Ms], [10_000, 10_000, null]);
+  }
+  assert.equal(view.recent.healthPercent, null);
+  assert.equal(view.models[0].rpm, 0);
+});
+
+test('config and refusal finishes lower recent health, while aborts remain unscored', async () => {
+  let clock = 1000;
+  const health = createLlmHealth({ now: () => clock });
+  const run = reason => drain(health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)])));
+  for (const reason of [fail('AUTH'), fail('QUOTA'), { kind: 'aborted' }]) await run(reason);
+  let view = health.snapshot({ detail: true });
+  const errors = { ...emptyRecent, finished: 3, config: 1, refused: 1, aborted: 1, scored: 2, healthPercent: 0 };
+  for (const row of [view.overall, ...view.models]) assert.deepEqual(row.recent, errors);
+  assert.deepEqual(view.recent, { ...errors, requests: 3 });
+  await run(fail('TIMEOUT'));
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, { ...errors, finished: 4, failure: 1, scored: 3 });
+  }
+  clock += 60_000;
+  for (const row of [health.snapshot().overall, ...health.snapshot({ detail: true }).models]) assert.deepEqual(row.recent, emptyRecent);
+});
+
+test('minute health includes more than 100 finishes independently of configured count window size', async () => {
+  for (const windowSize of [3, 100]) {
+    let clock = 0;
+    const health = createLlmHealth({ now: () => clock, windowSize });
+    for (let i = 0; i < 150; i += 1) {
+      const source = health.listener({ provider: 'p', model: 'busy' }, () => stream([finish(i < 50 ? fail('SERVER') : { kind: 'stop' })]));
+      clock += 10;
+      await drain(source);
+    }
+    let view = health.snapshot({ detail: true });
+    for (const row of [view.overall, ...view.models]) {
+      assert.deepEqual(row.recent, { ...emptyRecent, finished: 150, success: 100, failure: 50, scored: 150, healthPercent: 100 / 150 * 100 });
+      assert.deepEqual([row.attempts, row.failure, row.healthPercent, row.meanMs, row.p50Ms], [windowSize, 0, 100, 10, 10]);
+      assert.equal(row.p95Ms, windowSize >= 20 ? 10 : null);
+    }
+    assert.equal(view.models[0].rpm, 150);
+    clock += 60_000;
+    view = health.snapshot({ detail: true });
+    for (const row of [view.overall, ...view.models]) {
+      assert.deepEqual(row.recent, emptyRecent);
+      assert.deepEqual([row.attempts, row.meanMs, row.p50Ms, row.p95Ms], [windowSize, 10, 10, windowSize >= 20 ? 10 : null]);
+    }
+  }
+});
+
+test('recent finish windows strictly filter future and invalid timestamps and handle out-of-order records', () => {
+  for (const recentMs of [60_000, 250]) {
+    let clock = 2 * recentMs;
+    const health = createLlmHealth({ now: () => clock, ...(recentMs === 60_000 ? {} : { recentMs }) });
+    const meta = { provider: 'p', model: 'm', purpose: 'chat', startedAt: 0 };
+    const record = (at, reason = { kind: 'stop' }) => health.record(meta, reason, at);
+    record(clock - 10);
+    record(clock - recentMs); // Expired but appended after a valid finish.
+    record(clock - recentMs + 1, fail('SERVER'));
+    record(clock + 1, fail('SERVER')); // Must not prune valid past records relative to this future time.
+    record(clock);
+    record(clock - recentMs - 1, fail('SERVER'));
+    for (const at of [NaN, Infinity, -Infinity, '120000', null]) record(at);
+    let view = health.snapshot({ detail: true });
+    const expected = { ...emptyRecent, windowMs: recentMs, finished: 3, success: 2, failure: 1, scored: 3, healthPercent: 2 / 3 * 100 };
+    for (const row of [view.overall, ...view.models]) assert.deepEqual(row.recent, expected);
+    assert.deepEqual(view.recent, { ...expected, requests: 0 });
+    assert.equal(view.overall.attempts, 11, 'legacy count samples are not filtered by the minute clock');
+    clock += 1; // One old failure expires exactly when the future one enters.
+    assert.deepEqual(health.snapshot().overall.recent, expected);
+    clock += recentMs - 1;
+    view = health.snapshot({ detail: true });
+    for (const row of [view.overall, ...view.models]) {
+      assert.deepEqual(row.recent, { ...emptyRecent, windowMs: recentMs, finished: 1, failure: 1, scored: 1, healthPercent: 0 });
+    }
+    clock += 1;
+    assert.deepEqual(health.snapshot().overall.recent, { ...emptyRecent, windowMs: recentMs });
+  }
+});
+
+test('shared send pruning excludes future sends and expires out-of-order sends at exact endpoints', () => {
+  let clock = 120_000;
+  const health = createLlmHealth({ now: () => clock, recentCap: 4 });
+  const send = at => {
+    clock = at;
+    health.listener({ provider: 'p', model: 'm' }, () => stream([]));
+  };
+  send(120_000);
+  send(60_000);
+  send(119_999);
+  clock = 119_999;
+  let view = health.snapshot({ detail: true });
+  assert.deepEqual([view.recent.requests, view.models[0].rpm], [2, 2], 'rollback excludes the future send without counting a finish');
+  clock = 120_000;
+  view = health.snapshot({ detail: true });
+  assert.deepEqual([view.recent.requests, view.models[0].rpm], [2, 2], 'the out-of-order left endpoint expires');
+  send(120_001);
+  send(119_998);
+  send(119_997); // Cap retains the four newest timestamps, not the last four insertions.
+  clock = 120_001;
+  view = health.snapshot({ detail: true });
+  assert.deepEqual([view.recent.requests, view.models[0].rpm], [4, 4]);
+  clock = 179_998;
+  assert.equal(health.snapshot().recent.requests, 3);
+  clock = 180_001;
+  view = health.snapshot({ detail: true });
+  assert.deepEqual([view.recent.requests, view.models[0].rpm], [0, 0]);
+  assert.deepEqual(view.overall.recent, emptyRecent);
+});
+
+test('a shared finish cap bounds floods across models and purposes rather than per model', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock, recentCap: 5, windowSize: 2 });
+  const run = async (model, purpose, reason) => {
+    clock += 1;
+    await drain(health.listener({ provider: 'p', model, purpose }, () => stream([finish(reason)])));
+  };
+  for (let i = 0; i < 20; i += 1) await run('first', 'chat', fail('SERVER'));
+  for (let i = 0; i < 3; i += 1) await run('second', 'compaction', { kind: 'stop' });
+  let view = health.snapshot({ detail: true });
+  assert.deepEqual(view.overall.recent, { ...emptyRecent, finished: 2, failure: 2, scored: 2, healthPercent: 0 });
+  assert.deepEqual(view.models.map(row => [row.model, row.recent.finished, row.recent.healthPercent]), [['second', 3, 100], ['first', 2, 0]]);
+  assert.deepEqual(view.recent, { ...emptyRecent, requests: 5, finished: 5, success: 3, failure: 2, scored: 5, healthPercent: 60 });
+  await run('third', 'session-title', { kind: 'stop' });
+  await run('third', 'session-title', { kind: 'stop' });
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.overall.recent, emptyRecent, 'background flood may evict chat finishes from the shared cap');
+  assert.deepEqual(view.models.map(row => [row.model, row.recent.finished, row.recent.healthPercent]), [['third', 2, 100], ['second', 3, 100], ['first', 0, null]]);
+  assert.equal(view.recent.finished, 5);
+  assert.equal(view.models.reduce((total, row) => total + row.recent.finished, 0), 5);
+  assert.equal(view.models.find(row => row.model === 'first').healthPercent, 0, 'the count ring is independent of the global cap');
+  clock += 60_000;
+  view = health.snapshot({ detail: true });
+  assert.deepEqual(view.recent, { ...emptyRecent, requests: 0 });
+  assert.ok(view.models.every(row => row.recent.finished === 0));
 });
 
 // RPM is a dispatch window shared by all models, independent of their finished-attempt rings.
@@ -287,11 +748,16 @@ test('model RPM counts retries and all purposes, separating providers and slash-
     assert.equal(row.attempts, count);
   }
   assert.deepEqual(rows.get('["one","shared"]').purposes, ['chat', 'compaction', 'session-title']);
-  assert.equal(rows.get('["one","shared"]').scored, 7);
-  assert.equal(rows.get('["one","shared"]').healthPercent, 2 / 7 * 100);
+  assert.equal(rows.get('["one","shared"]').scored, 8);
+  assert.equal(rows.get('["one","shared"]').healthPercent, 25);
   assert.equal(rows.get('["one/two","three"]').lastFailure, null);
   assert.equal(rows.get('["one","two/three"]').lastFailure.code, 'SERVER');
   assert.equal(view.recent.requests, view.models.reduce((sum, row) => sum + row.rpm, 0));
+  assert.deepEqual(rows.get('["one","shared"]').recent, { ...emptyRecent, finished: 8, success: 2, failure: 5, config: 1, scored: 8, healthPercent: 25 });
+  assert.deepEqual(rows.get('["two","shared"]').recent, { ...emptyRecent, finished: 1, aborted: 1 });
+  assert.deepEqual(rows.get('["one/two","three"]').recent, { ...emptyRecent, finished: 1, success: 1, scored: 1, healthPercent: 100 });
+  assert.deepEqual(rows.get('["one","two/three"]').recent, { ...emptyRecent, finished: 2, success: 1, failure: 1, scored: 2, healthPercent: 50 });
+  assert.deepEqual(view.overall.recent, { ...emptyRecent, finished: 9, success: 3, failure: 6, scored: 9, healthPercent: 3 / 9 * 100 });
 });
 
 test('the first in-flight model is visible at listener entry without fabricated outcomes', async () => {
@@ -311,9 +777,10 @@ test('the first in-flight model is visible at listener entry without fabricated 
     assert.deepEqual(view.models, [{
       id: view.models[0].id, provider: 'p', model: 'm', purposes: ['compaction'], rpm: 1,
       success: 0, failure: 0, config: 0, refused: 0, aborted: 0,
-      attempts: 0, scored: 0, healthPercent: null, p50Ms: null, p95Ms: null,
-      lastFailure: null, since: null, lastAt: null, idleMs: null,
+      attempts: 0, scored: 0, healthPercent: null, meanMs: null, p50Ms: null, p95Ms: null,
+      lastFailure: null, since: null, lastAt: null, idleMs: null, recent: emptyRecent,
     }]);
+    assert.deepEqual(view.overall.recent, emptyRecent, 'an in-flight request is not a scored finish');
     assert.deepEqual(view.purposes, [], 'purpose outcome scopes still begin at finish');
     assert.equal(view.overall.attempts, 0);
     assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success + bucket.failure, 0), 0);
@@ -370,6 +837,16 @@ test('finishing after more than a minute records health without refreshing model
   assert.equal(view.models[0].healthPercent, 100);
   assert.equal(view.recent.requests, 0);
   assert.equal(view.recent.finished, 1, 'the finish window remains independent of sends');
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, { ...emptyRecent, finished: 1, success: 1, scored: 1, healthPercent: 100 });
+    assert.deepEqual([row.meanMs, row.p50Ms], [61_000, 61_000], 'duration remains the entire dispatch-to-finish interval');
+  }
+  clock += 60_000;
+  view = health.snapshot({ detail: true });
+  for (const row of [view.overall, ...view.models]) {
+    assert.deepEqual(row.recent, emptyRecent);
+    assert.deepEqual([row.meanMs, row.p50Ms], [61_000, 61_000]);
+  }
 });
 
 test('model RPM can exceed 100 without changing the capped health and latency windows', async () => {
@@ -453,6 +930,7 @@ test('model eviction and recreation reuse retained sends without resurrecting ev
   send('old'); // Evicts slow, recreating old with an empty outcome ring.
   view = health.snapshot({ detail: true });
   assert.deepEqual(view.models.map(row => [row.model, row.rpm, row.attempts]), [['old', 2, 0], ['new', 1, 0]]);
+  assert.deepEqual(view.models.map(row => [row.model, row.recent.finished]), [['old', 1], ['new', 0]], 'shared recent finishes survive model count-scope eviction like shared sends');
   clock += 1;
   await drain(slow); // An evicted in-flight scope is recreated on finish, with its original dispatch RPM.
   view = health.snapshot({ detail: true });
@@ -468,6 +946,7 @@ test('model eviction and recreation reuse retained sends without resurrecting ev
   await drain(old); // Reobserving its finished stream cannot restore the evicted outcome.
   view = health.snapshot({ detail: true });
   assert.deepEqual(view.models.map(row => [row.model, row.rpm, row.attempts]), [['old', 2, 0], ['slow', 0, 1]]);
+  assert.deepEqual(view.models.map(row => [row.model, row.recent.finished]), [['old', 0], ['slow', 1]], 'expired shared finishes cannot reappear on replay');
   assert.equal(view.recent.requests, 3);
 });
 
@@ -550,6 +1029,8 @@ test('repeated stream observation and disposal never duplicate or resurrect mode
   assert.equal(view.overall.attempts, 0);
   assert.equal(view.recent.requests, 0);
   assert.equal(view.recent.finished, 0);
+  assert.deepEqual(view.overall.recent, emptyRecent, 'dispose clears finished health and late settlements cannot resurrect it');
+  assert.deepEqual(view.recent, { ...emptyRecent, requests: 0 });
   assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success + bucket.failure, 0), 0);
 });
 
@@ -575,6 +1056,20 @@ test('per-model purpose labels stay bounded on dispatch and finish with LRU refr
   const direct = createLlmHealth({ now: () => 0, maxPurposes: 2 });
   for (let i = 0; i < 1000; i += 1) direct.record({ provider: 'p', model: 'm', purpose: `p${i}` }, { kind: 'stop' });
   assert.deepEqual(direct.snapshot({ detail: true }).models[0].purposes, ['p998', 'p999']);
+});
+
+test('recent finishes keep purpose labels bounded without changing model isolation', async () => {
+  const health = createLlmHealth({ now: () => 0, maxPurposes: 2 });
+  const prefix = 'background/'.repeat(1000);
+  for (const [purpose, reason] of [[prefix + 'private-suffix-one', fail('SERVER')], [prefix + 'private-suffix-two', { kind: 'stop' }]]) {
+    await drain(health.listener({ provider: 'p', model: 'm', purpose }, () => stream([finish(reason)])));
+  }
+  const view = health.snapshot({ detail: true });
+  assert.deepEqual(view.overall.recent, emptyRecent);
+  assert.deepEqual(view.models[0].recent, { ...emptyRecent, finished: 2, success: 1, failure: 1, scored: 2, healthPercent: 50 });
+  assert.ok(view.models[0].purposes.every(purpose => purpose.length <= 120));
+  assert.ok(view.purposes.every(row => row.purpose.length <= 120));
+  assert.doesNotMatch(JSON.stringify(view), /private-suffix/);
 });
 
 test('observer accepts synchronous async-iterator results and thenables without changing chunks', async () => {
@@ -643,6 +1138,9 @@ test('complete long provider/model identities remain isolated with bounded publi
   const first = rows.find(row => row.id === ids[0]);
   assert.deepEqual([first.rpm, first.attempts, first.healthPercent], [2, 2, 50]);
   assert.ok(rows.filter(row => row !== first).every(row => row.rpm === 1 && row.healthPercent === 100));
+  assert.deepEqual(first.recent, { ...emptyRecent, finished: 2, success: 1, failure: 1, scored: 2, healthPercent: 50 });
+  assert.ok(rows.filter(row => row !== first).every(row => row.recent.finished === 1 && row.recent.healthPercent === 100));
+  assert.doesNotMatch(JSON.stringify(rows), /provider-A|provider-B|model-A|model-B/, 'finish queue identities are not exposed as unbounded labels');
   const secondMonitor = createLlmHealth({ now: () => 0 });
   secondMonitor.record({ provider: pairs[0][0], model: pairs[0][1], purpose: 'chat' }, { kind: 'stop' });
   assert.equal(secondMonitor.snapshot({ detail: true }).models[0].id, ids[0], 'direct record and listener use the same stable identity');

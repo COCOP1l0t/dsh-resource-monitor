@@ -4,7 +4,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import * as nodeOs from 'node:os';
 import { createCapacityManager } from './capacity-manager.js';
 import {
-  cpuUsage, discoverCapacityTargets, diskUsage, networkUsage, parseAuxv,
+  cpuUsage, discoverCapacityTargets, diskUsage, exactNames, isVisibleInterface, networkUsage, parseAuxv,
   parseCpuStat, parseDiskstats, parseMeminfo, parseNetDev, parsePasswd,
   parseProcessStat, parseProcessStatus, processCpuPercent, safeNumber, selectLeafInterfaces,
   parseBootTime, parseCmdline, parseProcessStatusDetail,
@@ -69,11 +69,21 @@ export function createCollector(options = {}) {
   const capacityIntervalMs = setting(options.capacityIntervalMs, 60_000, 1_000, 3_600_000);
   const capacityTimeoutMs = setting(options.capacityTimeoutMs, 2_000, 10, 10_000);
   const cleanupTimeoutMs = setting(options.cleanupTimeoutMs, 250, 10, 2_000);
+  const diskInclude = exactNames(options.diskDevices, 'diskDevices');
+  const diskExclude = exactNames(options.diskExcludeDevices, 'diskExcludeDevices');
+  const networkInclude = exactNames(options.networkInterfaces, 'networkInterfaces');
+  const networkExclude = exactNames(options.networkExcludeInterfaces, 'networkExcludeInterfaces');
+  const capacitySelection = {
+    capacityFsTypes: [...exactNames(options.capacityFsTypes, 'capacityFsTypes')],
+    capacityExcludeFsTypes: [...exactNames(options.capacityExcludeFsTypes, 'capacityExcludeFsTypes')],
+  };
+  // Validate overrides without touching the target paths. Only an actual empty
+  // array means auto; array-like strings/objects are never silently accepted.
+  const configuredTargets = options.capacityTargets;
+  if (configuredTargets !== undefined) discoverCapacityTargets('', configuredTargets);
+  const targets = configuredTargets?.length === 0 ? undefined : configuredTargets;
   const abort = new AbortController();
   const capacity = createCapacityManager({ ...options, now, monotonic, capacityIntervalMs, capacityTimeoutMs, cleanupTimeoutMs });
-  // Validate overrides without touching the target paths.
-  const targets = options.capacityTargets?.length === 0 ? undefined : options.capacityTargets;
-  if (targets !== undefined) discoverCapacityTargets('', targets);
   let disposed = false;
   let disposePromise;
   let aggregate;
@@ -109,9 +119,11 @@ export function createCollector(options = {}) {
     const fallback = {
       cpu: old?.cpu ?? { percent: null, iowaitPercent: null, stealPercent: null, load: [], cores: [] },
       memory: old?.memory ?? emptyMemory(),
-      disks: old?.disks ?? { readBytesPerSecond: null, writeBytesPerSecond: null, devices: [] },
-      network: old?.network ?? { receiveBytesPerSecond: null, transmitBytesPerSecond: null, interfaces: [] },
-      host: old?.host ?? { hostname: '', platform: 'linux', cpuCount: null, uptimeSeconds: null },
+      disks: old?.disks ?? { readBytesPerSecond: null, writeBytesPerSecond: null,
+        devices: [...diskInclude].filter(name => !diskExclude.has(name)).map(name => diskUsage(name)) },
+      network: old?.network ?? { receiveBytesPerSecond: null, transmitBytesPerSecond: null,
+        interfaces: [...networkInclude].filter(name => !networkExclude.has(name)).map(name => networkUsage(name)) },
+      host: old?.host ?? { hostname: '', platform: 'linux', scope: 'system-visible', cpuCount: null, uptimeSeconds: null },
     };
     async function section(name, work) {
       try { return await work(); }
@@ -132,12 +144,22 @@ export function createCollector(options = {}) {
       }),
       section('memory', async () => parseMeminfo(await read('/proc/meminfo'))),
       section('disks', async () => {
-        const [text, names] = await Promise.all([read('/proc/diskstats'), fs.readdir('/sys/block')]);
+        // An explicit include is authoritative, even for partitions, loop and
+        // stacked devices. Never enumerate or implicitly add their lower names.
+        const explicit = diskInclude.size > 0;
+        const [text, names] = await Promise.all([read('/proc/diskstats'),
+          explicit ? [...diskInclude] : fs.readdir('/sys/block')]);
         const at = monotonic();
-        const counters = parseDiskstats(text, new Set(names));
+        const selected = names.filter(name => !diskExclude.has(name));
+        const counters = parseDiskstats(text, new Set(selected), explicit ? () => true : undefined);
         const devices = [...counters].map(([name, values]) => diskUsage(name, values,
-          previousDisks?.counters.get(name), at - (previousDisks?.at ?? at)))
-          .sort((a, b) => a.name.localeCompare(b.name));
+          previousDisks?.counters.get(name), at - (previousDisks?.at ?? at)));
+        if (explicit) {
+          const missing = selected.filter(name => !counters.has(name));
+          for (const name of missing) devices.push(diskUsage(name));
+          if (missing.length) errors.push({ section: 'disks', message: `${missing.length} requested disk devices unavailable; rates are unknown` });
+        }
+        devices.sort((a, b) => a.name.localeCompare(b.name));
         previousDisks = { counters, at };
         return { readBytesPerSecond: totalRate(devices, 'readBytesPerSecond'),
           writeBytesPerSecond: totalRate(devices, 'writeBytesPerSecond'), devices };
@@ -145,12 +167,15 @@ export function createCollector(options = {}) {
       section('network', async () => {
         const text = await read('/proc/net/dev');
         const at = monotonic();
-        const counters = parseNetDev(text);
+        const explicit = networkInclude.size > 0;
+        const counters = parseNetDev(text, name => !networkExclude.has(name) &&
+          (explicit ? networkInclude.has(name) : isVisibleInterface(name)));
         // Cache only local sysfs topology, not traffic. Retain visible physical
         // or VM leaves and omit a selected bond/VLAN upper layer's duplicate I/O.
+        // Explicit includes bypass topology suppression, not just name filters.
         const names = [...counters.keys()];
         for (const name of interfaceTopology.keys()) if (!counters.has(name)) interfaceTopology.delete(name);
-        await Promise.all(names.map(async name => {
+        await Promise.all((explicit ? [] : names).map(async name => {
           const cached = interfaceTopology.get(name);
           if (cached && at - cached.at < 60_000) return;
           try {
@@ -161,13 +186,18 @@ export function createCollector(options = {}) {
               lower: entries.filter(entry => entry.startsWith('lower_')).map(entry => entry.slice(6)) });
           } catch (error) { interfaceTopology.set(name, { at, error: safeError('network', error) }); }
         }));
-        if (names.some(name => interfaceTopology.get(name)?.error)) {
+        if (!explicit && names.some(name => interfaceTopology.get(name)?.error)) {
           errors.push({ section: 'network', message: 'Interface topology unavailable; name filtering may include stacked links' });
         }
-        const selected = selectLeafInterfaces(names, interfaceTopology);
+        const selected = explicit ? names : selectLeafInterfaces(names, interfaceTopology);
         const interfaces = selected.map(name => networkUsage(name, counters.get(name),
-          previousNetwork?.counters.get(name), at - (previousNetwork?.at ?? at)))
-          .sort((a, b) => a.name.localeCompare(b.name));
+          previousNetwork?.counters.get(name), at - (previousNetwork?.at ?? at)));
+        if (explicit) {
+          const missing = [...networkInclude].filter(name => !networkExclude.has(name) && !counters.has(name));
+          for (const name of missing) interfaces.push(networkUsage(name));
+          if (missing.length) errors.push({ section: 'network', message: `${missing.length} requested network interfaces unavailable; rates are unknown` });
+        }
+        interfaces.sort((a, b) => a.name.localeCompare(b.name));
         previousNetwork = { counters, at };
         return { receiveBytesPerSecond: totalRate(interfaces, 'receiveBytesPerSecond'),
           transmitBytesPerSecond: totalRate(interfaces, 'transmitBytesPerSecond'), interfaces };
@@ -175,7 +205,7 @@ export function createCollector(options = {}) {
       section('host', async () => {
         const platform = os.platform();
         if (platform !== 'linux') throw new Error('Only Linux is supported');
-        return { hostname: os.hostname(), platform, cpuCount: fallback.host.cpuCount,
+        return { hostname: os.hostname(), platform, scope: 'system-visible', cpuCount: fallback.host.cpuCount,
           uptimeSeconds: os.uptime() };
       }),
     ]);
@@ -349,7 +379,7 @@ export function createCollector(options = {}) {
         return;
       }
       if (disposed) return;
-      const code = capacity.configure(discoverCapacityTargets(mountinfo, targets));
+      const code = capacity.configure(discoverCapacityTargets(mountinfo, targets, capacitySelection));
       capacityErrors = code ? [safeError('capacities', { code })] : [];
       capacity.refresh();
     })().catch(error => { if (!disposed) capacityErrors = [safeError('capacities', error)]; })

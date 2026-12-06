@@ -7,7 +7,7 @@ const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
 const context = vm.createContext({ window: { __ModuleLoader__: { load(value) { definition = value; } } } });
 new vm.Script(source).runInContext(context, { timeout: 1000 });
-const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, healthRating, requestCount, modelRowKey, ago, latency, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
+const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, requestCount, modelRowKey, ago, latency, meanLatencyTitle, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
 const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
@@ -46,12 +46,12 @@ test('load colour is green to 60%, then blends smoothly to yellow and red using 
   // Panel meters share one fill style, and changes animate; the header box has no meters.
   assert.equal((source.match(/style: fillStyle\(/g) || []).length, 1);
   assert.match(dockCss, /\.dshr-fill\{transition:width \.4s ease,background-color \.4s ease\}/);
-  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\.dshr-pill b\[data-level="3"\]\{animation:none;[^}]*\}\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)\{\.dshr-fill,\.dshr-pill b\{transition:none\}\.dshr-pill\[data-pulse=true\] b\[data-level="3"\]\{animation:none;[^}]*\}\}/);
 });
 
 test('header box shows CPU and memory, then model RPM and health, as a two-by-two grid of numbers', () => {
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
-  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), fresh\('cpu'\) \? loadLevel\(cpuValue\) : 0\),\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), fresh\('memory'\) \? loadLevel\(memoryValue\) : 0\),\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh, recentFresh \? loadLevel\(recent\?\.requests, RPM_TIERS\) : 0\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\)/);
+  assert.match(dock, /cell\('cpu', t\('cpu'\), percent\(cpuValue, t\), !fresh\('cpu'\), fresh\('cpu'\) \? loadLevel\(cpuValue, thresholds\.cpu\) : 0\),\s*cell\('memory', t\('memory'\), percent\(memoryValue, t\), !fresh\('memory'\), fresh\('memory'\) \? loadLevel\(memoryValue, thresholds\.memory\) : 0\),\s*cell\('rpm', t\('rpm'\), rpm, !recentFresh, recentFresh \? loadLevel\(recent\?\.requests, thresholds\.rpm\) : 0\),\s*\/\/[^\n]*\n\s*cell\('health', t\('healthShort'\), percent\(rating\.value, t\)/);
   // No bars: label | value | label | value, two compact rows.
   assert.doesNotMatch(source, /dshr-mini|dshr-pm-pct/);
   assert.match(dockCss, /\.dshr-pill\{display:grid;grid-template-columns:auto 6ch auto 6ch;[^}]*row-gap:3px;padding:2px 10px;line-height:11px/);
@@ -59,8 +59,8 @@ test('header box shows CPU and memory, then model RPM and health, as a two-by-tw
   assert.match(dockCss, /\.dshr-pill \.dshr-dot\{grid-column:5;grid-row:1 \/ 3;/);
   assert.doesNotMatch(dock, /dshr-pm-total|network|receive|transmit|readBytes|writeBytes|disks|cores|cpuAverage/);
   // Exact memory sizes and one-minute counts are available on hover, not printed in the box.
-  assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(data\?\.memory, t\)\}`/);
-  assert.match(dock, /t\('recentTooltip', \{ requests: recent\?\.requests \?\? 0, health: percent\(overall\.healthPercent, t\), count: overall\.attempts \?\? 0 \}\)/);
+  assert.match(dock, /`\$\{t\('memory'\)\} \$\{memoryAmount\(resourceData\?\.memory, t\)\}`/);
+  assert.match(dock, /t\('recentTooltip', \{ requests: requestCount\(recent\?\.requests, t\), health: percent\(rating\.value, t\) \}\)/);
   assert.equal(dictionaries.zh.rpm, 'RPM');
   assert.equal(dictionaries.zh.healthShort, '健康度');
   // A live box shows no status dot; only abnormal states add one.
@@ -69,13 +69,12 @@ test('header box shows CPU and memory, then model RPM and health, as a two-by-tw
   assert.doesNotMatch(dockCss, /position:fixed|position:absolute|dshr-pm-total/);
 });
 
-test('one-minute figures tolerate older Hosts; only stale data dims, a missing rating stays plain', () => {
+test('minute health stays unavailable on older Hosts instead of reusing count health', () => {
   assert.equal(recentOf(null), null);
   assert.equal(recentOf({ overall: {} }), null);
   assert.deepEqual({ ...recentOf({ overall: {}, recent: { requests: 3 } }) }, { requests: 3 });
-  // Without a rating in the last minute the health value is "—" in the plain text colour;
-  // only out-of-date data turns grey.
-  assert.match(dock, /cell\('health', t\('healthShort'\), percent\(overall\?\.healthPercent, t\), !healthFresh,/);
+  // Minute health never falls back to cumulative count-window percentages.
+  assert.match(dock, /cell\('health', t\('healthShort'\), percent\(rating\.value, t\), !healthFresh,/);
   assert.match(dock, /const recentFresh = status !== 'stale' && !!recent;/);
 });
 
@@ -130,21 +129,33 @@ test('model health tolerates hosts without the field and formats latency', () =>
   assert.match(dictionaries.zh.model, /^模型$/);
 });
 
-test('model health is coloured only once it has enough samples and recent activity', () => {
-  const data = { reliableAfter: 10, staleAfterMs: 30 * 60_000 };
-  assert.deepEqual({ ...healthRating({ ...data, overall: { scored: 2, idleMs: 0 } }) }, { scored: 2, reliableAfter: 10, reliable: false, idle: false });
-  assert.equal(healthRating({ ...data, overall: { scored: 10, idleMs: 0 } }).reliable, true);
-  assert.equal(healthRating({ ...data, overall: { scored: 40, idleMs: 31 * 60_000 } }).idle, true);
-  assert.equal(healthRating(data, { scored: 12 }).reliable, true, 'per-model rows use their own sample count');
-  // Older hosts without the fields fall back to the same defaults.
-  assert.equal(healthRating({ overall: { scored: 9 } }).reliable, false);
-  assert.equal(healthRating(null).reliable, false);
-  assert.equal(healthRating(data, { scored: 50, idleMs: 2 * 60 * 60_000 }).idle, true, 'per-model rows go grey when idle too');
-  assert.equal(ago(45 * 60_000, t), '45 min');
-  assert.equal(ago(2 * 60 * 60_000, t), '2 h');
-  assert.equal(ago(125 * 60_000, t), '2 h 5 min');
-  assert.equal(ago(26 * 60 * 60_000, t), '1 d 2 h');
-  assert.equal(ago(10_000, t), '1 min');
+test('minute health derives success over every failed category and becomes unknown when idle', () => {
+  const empty = { success: 0, failure: 0, config: 0, refused: 0, aborted: 0 };
+  const recent = { ...empty, windowMs: 60000, success: 1, failure: 1, finished: 2, scored: 2, healthPercent: 50 };
+  assert.deepEqual({ ...minuteHealth({ recent, healthPercent: 100, scored: 100 }) }, { available: true, finished: 2, scored: 2, value: 50 });
+  assert.equal(minuteHealth({ recent: { ...recent, success: 0 } }).value, 0);
+  assert.equal(minuteHealth({ recent: { ...recent, failure: 0 } }).value, 100);
+  assert.equal(minuteHealth({ recent: { ...empty, windowMs: 60000, healthPercent: 100 }, healthPercent: 100 }).value, null);
+  assert.equal(minuteHealth({ recent: { ...recent, config: 1, refused: 1, aborted: 4, healthPercent: 50 } }).value, 25, 'old Host formula is recomputed from real minute category counts');
+  for (const key of ['failure', 'config', 'refused']) assert.equal(minuteHealth({ recent: { ...empty, windowMs: 60000, [key]: 1 } }).value, 0);
+  assert.equal(minuteHealth({ recent: { ...empty, windowMs: 60000, aborted: 1 } }).value, null);
+  for (const summary of [null, {}, { healthPercent: 100, scored: 100 }, { recent: { ...recent, windowMs: 1800000 } }, { recent: { windowMs: 60000, scored: 2, healthPercent: 100 } }]) {
+    assert.equal(minuteHealth(summary).available, false);
+    assert.equal(minuteHealth(summary).value, null);
+  }
+  assert.equal(minuteHealth({ recent: { ...recent, failure: NaN } }).value, null);
+  assert.equal(ago(45 * 60000, t), '45 min');
+});
+
+test('timeline all-error aggregation counts each outcome once and keeps cancellations separate', () => {
+  assert.deepEqual({ ...outcomeTotals({ success: 4, failure: 1, config: 2, refused: 3, aborted: 5 }) }, { success: 4, failure: 6, cancelled: 5 });
+  for (const counts of [null, {}, { success: 1, failure: -1, config: 0, refused: 0, aborted: 0 }]) assert.equal(outcomeTotals(counts), null);
+  assert.equal(dictionaries.zh['health.failure'], '错误');
+  assert.equal(dictionaries.en['health.failure'], 'Errors');
+  assert.equal(dictionaries.zh.notScored, '已取消');
+  assert.match(dictionaries.zh.healthFormula, /成功.*成功 \+ 失败.*配置.*拒绝.*额度.*取消/);
+  assert.match(dictionaries.zh.timelineAria, /错误 \{failure\} 次.*取消 \{other\} 次/);
+  assert.equal(dictionaries.zh.healthTimeline, undefined);
 });
 
 test('per-model RPM distinguishes idle zero from unavailable or invalid data', () => {
@@ -164,44 +175,50 @@ test('model row identity is independent of truncated labels with old Host fallba
   assert.equal(modelRowKey({ ...labels, id: '' }), modelRowKey(labels));
 });
 
-test('model table uses RPM and explains both windows without hiding the sample size', () => {
+test('model table retains RPM and health without sample or purpose drilldowns', () => {
   const panel = source.slice(source.indexOf('function ModelHealth('), source.indexOf('function Capacities('));
-  assert.match(panel, /\['modelCol', 'healthCol', 'rpm', 'errorsCol', 'p95', 'lastError'\]/);
+  assert.match(panel, /\['modelCol', 'healthCol', 'modelRpm', 'meanLatency', 'p50Latency', 'p95', 'lastError'\]/);
   assert.match(panel, /requestCount\(item\.rpm, t\)/);
-  assert.doesNotMatch(panel, /item\.attempts \?\? 0\),|attemptsTitle/);
-  assert.match(panel, /h\('caption', \{ className: 'dshr-model-note' \}, t\('modelTableNote', \{ size \}\)\)/);
-  assert.match(panel, /const sampleText = \(item\) => t\('modelSamples', \{\s*size, count: requestCount\(item\.attempts, t\), scored: requestCount\(item\.scored, t\)/);
-  assert.match(panel, /type: 'button', className: 'dshr-samples-toggle', title: sampleText\(item\)/);
-  assert.match(panel, /'aria-label': t\('modelSamplesAction'/);
-  assert.match(panel, /'aria-expanded': sampleKey === key, 'aria-controls': sampleId/);
-  assert.match(panel, /onClick: \(\) => setSampleKey\(current => current === key \? null : key\)/);
-  assert.match(panel, /id: sampleId, className: 'dshr-model-note', hidden: !sampleModel/);
-  assert.ok(panel.indexOf('React.useState') < panel.indexOf('if (!healthData)'), 'hooks run before the no-data branch');
-  assert.match(source, /\.dshr-dialog \.dshr-samples-toggle:focus-visible\{outline:2px solid var\(--dsw-alias-label-primary\)/);
-  for (const key of ['rpmTitle', 'modelWindowTitle', 'modelErrorsTitle', 'modelP95Title']) assert.ok(panel.includes(`t('${key}'`), key);
+  assert.doesNotMatch(panel, /sampleKey|sampleText|modelSamples|modelTableNote|onClick|useState|byPurpose|purposes/);
+  for (const key of ['rpmTitle', 'modelWindowTitle', 'modelMeanTitle', 'modelP50Title', 'modelP95Title']) assert.ok(panel.includes(`t('${key}'`), key);
   assert.match(panel, /key: modelRowKey\(item\)/);
-  assert.match(panel, /models.find\(item => modelRowKey\(item\) === sampleKey\)/);
+  assert.match(panel, /'data-health-idle': !coloured/);
+  assert.equal(dictionaries.zh.modelTableNote, undefined);
+  assert.equal(dictionaries.en.modelTableNote, undefined);
+  assert.equal(dictionaries.zh.modelSamples, undefined);
+  assert.equal(dictionaries.zh.byPurpose, undefined);
   assert.equal(dictionaries.en.rpm, 'RPM');
   assert.equal(dictionaries.zh.rpm, 'RPM');
   assert.match(dictionaries.zh.rpmTitle, /最近 60 秒.*全部用途、重试和进行中/);
   assert.match(dictionaries.en.rpmTitle, /60 seconds.*all purposes, retries and in-flight/);
-  assert.match(dictionaries.zh.modelTableNote, /RPM：最近 60 秒.*其余统计.*\{size\}/);
-  assert.match(dictionaries.en.modelTableNote, /RPM: last 60 s.*other stats.*\{size\}/);
-  assert.match(dictionaries.zh.healthNone, /已结束.*对话/);
-  const params = { size: 100, count: 38, scored: 35 };
-  assert.match(t('modelSamples', params), /samples: 38, scored: 35/);
-  const zhSamples = dictionaries.zh.modelSamples.replace(/\{(\w+)\}/g, (_, key) => params[key]);
-  assert.match(zhSamples, /当前样本 38 次，可计分 35 次/);
   assert.match(t('modelP95Title', { size: 100 }), /last 100.*≥20 successful samples/);
 });
 
-test('model health notes are terse key-value tokens', () => {
-  assert.equal(dictionaries.zh.healthFew, '计分 {count}/{min}');
-  assert.equal(dictionaries.zh.healthIdle, '空闲 {duration}');
-  assert.equal(dictionaries.zh.healthNote, '结果窗口 {size} 次/项 · 统计起点 {time}');
-  assert.equal(dictionaries.en.healthNote, 'Outcome window {size}/row · since {time}');
-  assert.doesNotMatch(source, /cpuWaiting|healthTipFew|healthTipIdle/);
-  assert.match(source, /`\$\{t\('statusStale'\)\} · \$\{notice\}`/);
+test('model latency columns format mean, p50 and p95 without an extra summary', () => {
+  const zh = (key, params = {}) => dictionaries.zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+  assert.equal(dictionaries.zh.modelRpm, 'RPM');
+  assert.equal(dictionaries.en.modelRpm, 'RPM');
+  assert.equal(dictionaries.zh.meanLatency, '平均');
+  assert.equal(dictionaries.zh.p50Latency, 'p50');
+  assert.equal(dictionaries.zh.errorsCol, undefined);
+  assert.equal(dictionaries.zh.minuteRequests, undefined);
+  assert.equal(dictionaries.zh.typicalLatency, undefined);
+  const row = { meanMs: 9600, p50Ms: 4200, p95Ms: 21000 };
+  assert.deepEqual(['meanMs', 'p50Ms', 'p95Ms'].map(key => latency(row[key], zh)), ['9.6 秒', '4.2 秒', '21.0 秒']);
+  for (const value of [undefined, null, NaN, Infinity, -1, '0']) assert.equal(latency(value, zh), '—');
+  assert.equal(latency(0, zh), '0 毫秒');
+  assert.match(dictionaries.zh.modelMeanTitle, /最近 \{size\} 次已结束请求.*成功请求.*算术平均.*全部用途.*最后分片.*非首字/);
+  assert.match(dictionaries.zh.modelP50Title, /第 50 百分位数/);
+  assert.match(t('modelMeanTitle', { size: 100 }), /last 100 finished requests.*all purposes.*not time to first token/);
+});
+
+test('health copy names the minute window and preserves distinct chat/model scopes', () => {
+  assert.equal(dictionaries.zh.healthMinute, undefined);
+  assert.equal(dictionaries.zh.chatWindow, undefined);
+  assert.equal(dictionaries.zh.healthNone, undefined);
+  assert.match(dictionaries.zh.healthFormula, /最近 60 秒.*总览仅对话/);
+  assert.match(dictionaries.zh.modelHealthMinuteTitle, /最近 60 秒.*全部用途/);
+  assert.doesNotMatch(source, /healthRating|chatWindow|healthFew|healthIdle/);
 });
 
 test('header colour is tiered: a normal box stays plain, then yellow, orange, and a pulsing red', () => {
@@ -236,6 +253,53 @@ test('header colour is tiered: a normal box stays plain, then yellow, orange, an
   assert.equal(healthLevel(0), 3);
 });
 
+test('configured alert thresholds preserve independent per-cell scales and exact boundaries', () => {
+  const configured = { cpu: [20, 40, 60], memory: [60, 80, 95], rpm: [100, 1000, 1_000_000], health: [99, 95, 90] };
+  const settings = alertSettings({ settings: { alertThresholds: configured, alertPulse: false } });
+  assert.deepEqual(JSON.parse(JSON.stringify(settings.thresholds)), configured);
+  assert.equal(settings.pulse, false);
+  assert.equal(loadLevel(70, settings.thresholds.cpu), 3);
+  assert.equal(loadLevel(70, settings.thresholds.memory), 1, 'memory never reuses CPU settings');
+  assert.deepEqual([99, 100, 999, 1000, 999_999, 1_000_000, 2_000_000].map(value => loadLevel(value, settings.thresholds.rpm)), [0, 1, 1, 2, 2, 3, 3]);
+  assert.deepEqual([100, 99, 98.9, 95, 94.9, 90, 89.9].map(value => healthLevel(value, settings.thresholds.health)), [0, 0, 1, 1, 2, 2, 3]);
+  assert.equal(loadLevel(null, settings.thresholds.cpu), 0);
+  assert.equal(healthLevel(null, settings.thresholds.health), 0);
+  settings.thresholds.cpu[0] = 1;
+  assert.equal(configured.cpu[0], 20, 'normalization never exposes snapshot arrays for mutation');
+});
+
+test('old or malformed alert config falls back independently and only explicit false disables pulse', () => {
+  const defaults = { cpu: [50, 70, 85], memory: [50, 70, 85], rpm: [30, 60, 90], health: [90, 80, 75] };
+  for (const data of [undefined, null, {}, { settings: null }, { settings: { alertThresholds: null } }]) {
+    assert.deepEqual(JSON.parse(JSON.stringify(alertSettings(data))), { thresholds: defaults, pulse: true });
+  }
+  const sparse = new Array(3); sparse[0] = 10; sparse[2] = 30;
+  for (const value of [null, {}, '10,20,30', [], [1, 2], [1, 2, 3, 4], [1, 1, 2], [3, 2, 1], [-1, 2, 3], [1, NaN, 3], [1, 2, Infinity], [1, '2', 3], sparse]) {
+    const result = alertSettings({ settings: { alertThresholds: { cpu: value, memory: [10, 20, 30] } } });
+    assert.deepEqual([...result.thresholds.cpu], defaults.cpu);
+    assert.deepEqual([...result.thresholds.memory], [10, 20, 30]);
+  }
+  for (const key of ['cpu', 'memory']) assert.deepEqual([...alertSettings({ settings: { alertThresholds: { [key]: [10, 20, 101] } } }).thresholds[key]], defaults[key]);
+  for (const values of [[101, 90, 80], [90, 80, -1], [75, 80, 90], [90, 80, 80], [90, null, 70]]) {
+    assert.deepEqual([...alertSettings({ settings: { alertThresholds: { health: values } } }).thresholds.health], defaults.health);
+  }
+  assert.deepEqual([...alertSettings({ settings: { alertThresholds: { rpm: [100, 1000, 1_000_001] } } }).thresholds.rpm], defaults.rpm);
+  assert.deepEqual([...alertSettings({ settings: { alertThresholds: { cpu: [0, 0.1, 100] } } }).thresholds.cpu], [0, 0.1, 100]);
+  assert.deepEqual([...alertSettings({ settings: { alertThresholds: { health: [100, 99.9, 0] } } }).thresholds.health], [100, 99.9, 0]);
+  for (const alertPulse of [undefined, null, true, 0, 1, '', 'false', [], {}]) assert.equal(alertSettings({ settings: { alertPulse } }).pulse, true);
+  assert.equal(alertSettings({ settings: { alertPulse: false } }).pulse, false);
+});
+
+test('pulse config controls animation alone and reduced-motion still overrides an enabled pulse', () => {
+  assert.match(dock, /const \{ thresholds, pulse \} = alertSettings\(data\)/);
+  assert.match(dock, /className: 'dshr-pill', title: tooltip, 'data-pulse': pulse/);
+  assert.doesNotMatch(dock, /pulse\s*\?|pulse\s*&&/);
+  assert.equal((dockCss.match(/animation:dshr-alarm/g) || []).length, 1);
+  assert.match(dockCss, /\.dshr-pill\[data-pulse=true\] b\[data-level="3"\]\{animation:dshr-alarm/);
+  assert.match(dockCss, /\.dshr-pill b\[data-level="3"\]\{color:var\(--dsw-alias-state-error-primary\)\}/);
+  assert.match(dockCss, /@media\(prefers-reduced-motion:reduce\)[^\n]*\.dshr-pill\[data-pulse=true\] b\[data-level="3"\]\{animation:none;color:var\(--dsw-alias-state-error-primary\);opacity:1\}/);
+});
+
 test('the four figures carry only a level attribute; colouring and the alarm live in CSS', () => {
   assert.match(dock, /'data-level': !stale && level \? String\(level\) : undefined \}, value\)/);
   assert.doesNotMatch(dock, /textColor|style: !stale/);
@@ -243,7 +307,8 @@ test('the four figures carry only a level attribute; colouring and the alarm liv
   // fallback first so an unparsed color-mix still shows a colour.
   assert.match(dockCss, /\.dshr-pill b\[data-level="1"\]\{color:var\(--dsw-alias-state-warn-primary\);color:color-mix\(/);
   assert.match(dockCss, /\.dshr-pill b\[data-level="2"\]\{color:var\(--dsw-alias-state-warn-primary\);color:color-mix\(in srgb,var\(--dsw-alias-state-error-primary\) 45%,var\(--dsw-alias-state-warn-primary\)\)\}/);
-  assert.match(dockCss, /\.dshr-pill b\[data-level="3"\]\{color:var\(--dsw-alias-state-error-primary\);animation:dshr-alarm 1\.4s ease-in-out infinite\}/);
+  assert.match(dockCss, /\.dshr-pill b\[data-level="3"\]\{color:var\(--dsw-alias-state-error-primary\)\}/);
+  assert.match(dockCss, /\.dshr-pill\[data-pulse=true\] b\[data-level="3"\]\{animation:dshr-alarm 1\.4s ease-in-out infinite\}/);
   assert.match(dockCss, /@keyframes dshr-alarm\{0%,100%\{color:var\(--dsw-alias-state-error-primary\);opacity:1\}50%\{color:var\(--dsw-alias-state-warn-primary\);opacity:\.6\}\}/);
   // The pulse alternates colour and opacity about once a second: conspicuous, never strobing.
   assert.match(dockCss, /animation:dshr-alarm 1\.[0-9]s ease-in-out infinite/);
@@ -252,17 +317,27 @@ test('the four figures carry only a level attribute; colouring and the alarm liv
     assert.doesNotMatch(rule, /#[0-9a-f]{3,8}\b|\brgb\(|\bhsl\(/i, rule);
   }
   // The highest level is reachable from every figure.
-  assert.match(dock, /fresh\('cpu'\) \? loadLevel\(cpuValue\) : 0/);
-  assert.match(dock, /recentFresh \? loadLevel\(recent\?\.requests, RPM_TIERS\) : 0/);
-  assert.match(dock, /healthColored \? healthLevel\(overall\.healthPercent\) : 0/);
-  // Health reads the stable 100-attempt chat window, never the one-minute ratio.
-  assert.match(dock, /const overall = healthData\?\.overall;/);
-  assert.match(dock, /const healthColored = valid\(overall\?\.healthPercent\) && rating\.reliable && !rating\.idle;/);
-  // Stale values keep the grey rule and never receive a level.
+  assert.match(dock, /fresh\('cpu'\) \? loadLevel\(cpuValue, thresholds\.cpu\) : 0/);
+  assert.match(dock, /fresh\('memory'\) \? loadLevel\(memoryValue, thresholds\.memory\) : 0/);
+  assert.match(dock, /recentFresh \? loadLevel\(recent\?\.requests, thresholds\.rpm\) : 0/);
+  assert.match(dock, /healthFresh \? healthLevel\(rating.value, thresholds.health\) : 0/);
+  assert.match(dock, /const rating = minuteHealth\(healthData\?\.overall\)/);
+  assert.match(dock, /const healthFresh = status !== 'stale' && rating.available && valid\(rating.value\)/);
   assert.match(dockCss, /\.dshr-pill \[data-stale=true\]\{color:var\(--dsw-alias-label-secondary\)\}/);
-  // Reliability still gates the health colour: 10 scored, idle after 30 minutes.
-  const data = (scored, idleMs) => ({ reliableAfter: 10, staleAfterMs: 1_800_000, overall: { scored, idleMs } });
-  assert.equal(healthRating(data(9, 0)).reliable, false);
-  assert.equal(healthRating(data(10, 0)).reliable, true);
-  assert.equal(healthRating(data(10, 1_800_001)).idle, true);
+  assert.doesNotMatch(dock, /overall\?\.healthPercent|overall.healthPercent|reliableAfter|staleAfterMs/);
+
+});
+
+
+test('mean column distinguishes an old Host field omission from no successful latency samples', () => {
+  const zh = (key, params = {}) => dictionaries.zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+  assert.match(meanLatencyTitle({ p50Ms: 100 }, 100, zh), /Host.*尚未提供.*重载/);
+  assert.match(meanLatencyTitle({ meanMs: null, p50Ms: 100 }, 100, zh), /没有.*有效耗时/);
+  assert.match(meanLatencyTitle({ meanMs: 0 }, 100, zh), /算术平均/);
+  assert.match(meanLatencyTitle({ meanMs: 400 }, 100, t), /Arithmetic mean/);
+  assert.equal(latency({ p50Ms: 100 }.meanMs, t), '—', 'never fabricate the mean from p50');
+  assert.equal(dictionaries.zh.meanLatency, '平均');
+  assert.equal(dictionaries.en.meanLatency, 'Mean');
+  assert.equal(dictionaries.zh.p50Latency, 'p50');
+  assert.equal(dictionaries.zh.p95, 'p95');
 });

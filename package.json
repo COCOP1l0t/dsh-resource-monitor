@@ -1,7 +1,7 @@
 {
   "name": "@cocop1l0t/dsh-resource-monitor",
   "version": "0.1.1",
-  "description": "Lightweight Linux resource monitor for DSH: live status strip, resource dashboard, disk capacity and top processes.",
+  "description": "DSH model RPM and health with capability-aware Linux resource monitoring, configurable device selection and alerts.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -12,6 +12,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
+    "node": ">=24.9.0",
     "dsh": ">=0.2.2-rc.5 <0.3.0-0"
   },
   "repository": {

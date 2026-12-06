@@ -1,10 +1,21 @@
 import Schema from '@deepseek-ai/schemastery';
-import { createCollector } from './host/collector.js';
+import { createResourceSource } from './host/resource-source.js';
 import { createLlmHealth } from './host/llm-health.js';
 
 export const name = 'cocop1l0t-resource-monitor';
 export const inject = ['connection'];
 export const SNAPSHOT_PATH = '/api/resource-monitor/snapshot';
+
+const names = () => Schema.array(Schema.string().pattern(/^(?!\.{1,2}$)[^\s/\u0000-\u001f\u007f]{1,128}$/).required()).max(64).default([]);
+const tiers = (defaults, maximum, descending = false) => Schema.transform(
+  Schema.array(Schema.number().min(0).max(maximum).required()).min(3).max(3).default(defaults),
+  values => {
+    if (!Array.from(values).every(Number.isFinite) || Array.from(values).some((value, i) => i && (descending ? value >= values[i - 1] : value <= values[i - 1]))) {
+      throw new TypeError(`Alert thresholds must be finite and strictly ${descending ? 'descending' : 'ascending'}`);
+    }
+    return values;
+  },
+).default(defaults);
 
 export const Config = Schema.object({
   sampleIntervalMs: Schema.number().min(1000).max(60000).step(1).default(2000),
@@ -12,10 +23,24 @@ export const Config = Schema.object({
   capacityTimeoutMs: Schema.number().min(500).max(10000).step(1).default(2000),
   processLimit: Schema.number().min(5).max(20).step(1).default(20),
   capacityTargets: Schema.array(Schema.object({
-    path: Schema.string().pattern(/^\//).required(),
-    label: Schema.string(),
-  })).default([]),
-  modelHealthWindowSize: Schema.number().min(10).max(500).step(1).default(100),
+    path: Schema.string().max(4096).pattern(/^(?![\s\S]*\/\.\.(?:\/|$))\/[^\u0000]*$/).required(),
+    label: Schema.string().max(256),
+  })).max(64).default([]),
+  modelHealthWindowSize: Schema.number().min(10).max(500).step(1).default(100)
+    .description('Finished-request window for latency and last-error history; displayed health always uses the last 60 seconds'),
+  diskDevices: names().description('Exact block-device names; empty uses automatic selection'),
+  diskExcludeDevices: names().description('Excluded block-device names; exclusions win'),
+  networkInterfaces: names().description('Exact interface names; empty uses automatic selection'),
+  networkExcludeInterfaces: names().description('Excluded interface names; exclusions win'),
+  capacityFsTypes: names().description('Automatic capacity discovery filesystem types; empty uses the generic policy'),
+  capacityExcludeFsTypes: names().description('Types excluded from automatic discovery; explicit target paths take precedence'),
+  alertThresholds: Schema.object({
+    cpu: tiers([50, 70, 85], 100).description('CPU warning / elevated / alarm thresholds, ascending'),
+    memory: tiers([50, 70, 85], 100).description('Memory warning / elevated / alarm thresholds, ascending'),
+    rpm: tiers([30, 60, 90], 1_000_000).description('RPM warning / elevated / alarm thresholds, ascending; not provider limits'),
+    health: tiers([90, 80, 75], 100, true).description('Health warning / elevated / alarm thresholds, descending'),
+  }),
+  alertPulse: Schema.boolean().default(true).description('Animate alarm-level header values; reduced-motion preference still disables animation'),
 });
 
 const headers = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -60,9 +85,14 @@ export function createSnapshotRoute(collector, settings, health = null) {
 
 export function apply(ctx, config = {}) {
   const options = Config(config);
-  if (process.platform !== 'linux') throw new Error('Resource monitor currently supports Linux hosts only.');
-  const collector = createCollector(options);
-  const settings = { sampleIntervalMs: options.sampleIntervalMs, capacityIntervalMs: options.capacityIntervalMs };
+  const collector = createResourceSource(options);
+  const settings = {
+    sampleIntervalMs: options.sampleIntervalMs, capacityIntervalMs: options.capacityIntervalMs,
+    alertThresholds: Object.fromEntries(['cpu', 'memory', 'rpm', 'health'].map(key => [key, options.alertThresholds[key]])),
+    alertPulse: options.alertPulse,
+    diskDevices: options.diskDevices, diskExcludeDevices: options.diskExcludeDevices,
+    networkInterfaces: options.networkInterfaces, networkExcludeInterfaces: options.networkExcludeInterfaces,
+  };
   const health = createLlmHealth({ windowSize: options.modelHealthWindowSize });
   const route = createSnapshotRoute(collector, settings, health);
   ctx.effect(() => () => { route.dispose(); health.dispose(); return collector.dispose(); });
@@ -78,7 +108,7 @@ export function apply(ctx, config = {}) {
     inspectCtx.effect(() => inspectCtx.cordisInspect.register({
       manifest: {
         id: 'ResourceMonitor',
-        description: 'Read-only snapshots from the installed Linux resource monitor and its registered owner-only data route.',
+        description: 'Read-only model metrics and available Linux resources through the registered owner-only data route.',
         methods: [{
           name: 'snapshot',
           description: 'Read current resources through the live data route; detail adds process and asynchronously cached capacity data.',

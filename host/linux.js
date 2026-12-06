@@ -84,12 +84,12 @@ export function isWholeDevice(name) {
   return !/^(?:loop\d|ram\d|zram\d|dm-|md\d|fd\d)/.test(name);
 }
 
-export function parseDiskstats(text, wholeDevices) {
+export function parseDiskstats(text, wholeDevices, filter = isWholeDevice) {
   const devices = new Map();
   for (const line of String(text).split('\n')) {
     const fields = line.trim().split(/\s+/);
     const name = fields[2];
-    if (!name || !wholeDevices.has(name) || !isWholeDevice(name)) continue;
+    if (!name || !wholeDevices.has(name) || !filter(name)) continue;
     if (fields.length < 14) throw new Error(`Incomplete disk counters: ${name}`);
     devices.set(name, {
       readOps: counter(fields[3]), readSectors: counter(fields[5]), readMs: counter(fields[6]),
@@ -274,8 +274,37 @@ export function processCpuPercent(current, previous, clockTicks) {
 // Non-enumerable internal metadata is never part of snapshot JSON.
 export const CAPACITY_MOUNT = Symbol('capacityMountIdentity');
 
-const localTypes = new Set(['ext4', 'xfs', 'btrfs']);
-const cephTypes = new Set(['ceph', 'fuse.dop-fuse']);
+// Classification is deliberately narrower than discovery: unrecognized and
+// remote filesystems are included, but their statfs values describe a mount,
+// not a verified whole local filesystem and never a per-user/project quota.
+const localTypes = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs',
+  'jfs', 'reiserfs', 'reiser4', 'bcachefs', 'nilfs2', 'ntfs', 'ntfs3', 'vfat',
+  'msdos', 'exfat', 'udf', 'iso9660', 'squashfs', 'erofs', 'ubifs', 'jffs2']);
+const cephTypes = new Set(['ceph', 'fuse.ceph']);
+// Exclude control/pseudo filesystems and ephemeral/container layers by default,
+// rather than requiring an ever-growing allowlist of storage implementations.
+const pseudoTypes = new Set(['proc', 'sysfs', 'devtmpfs', 'devpts', 'cgroup', 'cgroup2',
+  'securityfs', 'selinuxfs', 'smackfs', 'debugfs', 'tracefs', 'configfs', 'pstore', 'efivarfs', 'bpf',
+  'resctrl', 'nfsd', 'usbfs', 'usbdevfs', 'gadgetfs', 'functionfs', 'binder', 'binderfs',
+  'fusectl', 'mqueue', 'hugetlbfs', 'rpc_pipefs', 'binfmt_misc', 'autofs',
+  'nsfs', 'sockfs', 'pipefs', 'anon_inodefs', 'ramfs', 'tmpfs', 'rootfs',
+  'overlay', 'aufs', 'fuse.lxcfs']);
+// Storage that is usually noise or inaccessible outside a desktop session.
+// Unlike pseudoTypes, these may be explicitly enabled by capacityFsTypes.
+// UDF is often optical media (though writable media exist), so it is opt-in too.
+const defaultExcludedTypes = new Set(['squashfs', 'erofs', 'cramfs', 'iso9660', 'udf',
+  'fuse.gvfsd-fuse', 'fuse.portal', 'fuse.xdg-document-portal', 'fuse.snapfuse']);
+
+// Public schema validation also lives at the plugin boundary. Keep direct
+// collector/parser calls bounded and prohibit path components in exact names.
+export function exactNames(value = [], option = 'selector') {
+  if (!Array.isArray(value) || value.length > 64 || Array.from(value).some(name =>
+    typeof name !== 'string' || !name.length || name.length > 128 ||
+    name === '.' || name === '..' || /[\s/\u0000-\u001f\u007f]/u.test(name))) {
+    throw new TypeError(`${option} must be an array of at most 64 exact names`);
+  }
+  return new Set(value);
+}
 const decodeMount = value => value.replace(/\\([0-7]{3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)));
 
 export function parseMountinfo(text) {
@@ -359,21 +388,22 @@ export function assertMountIdentity(text, path, expected) {
 function targetMetadata(path, mount, label) {
   const fsType = mount?.fsType ?? 'unknown';
   const ceph = cephTypes.has(fsType);
-  const target = { path, fsType, scope: ceph || !mount ? 'mount' : 'filesystem' };
+  const target = { path, fsType, scope: mount && localTypes.has(fsType) ? 'filesystem' : 'mount' };
   if (typeof label === 'string' && label.trim()) target.label = label.trim().slice(0, 120);
-  if (ceph) target.labelKey = 'ceph';
-  else if (path === '/') target.labelKey = 'system';
-  else if (path === '/data') target.labelKey = 'data';
+  if (path === '/') target.labelKey = 'system';
+  else if (ceph) target.labelKey = 'ceph';
   if (mount) Object.defineProperty(target, CAPACITY_MOUNT, { value: { ...mount } });
   return target;
 }
 
-export function discoverCapacityTargets(text, overrides) {
+export function discoverCapacityTargets(text, overrides, options = {}) {
   const mounts = parseMountinfo(text);
+  const include = exactNames(options.capacityFsTypes, 'capacityFsTypes');
+  const exclude = exactNames(options.capacityExcludeFsTypes, 'capacityExcludeFsTypes');
   if (overrides !== undefined) {
-    if (!Array.isArray(overrides)) throw new TypeError('capacityTargets must be an array');
+    if (!Array.isArray(overrides) || overrides.length > 64) throw new TypeError('capacityTargets must be an array of at most 64 targets');
     const seen = new Set();
-    return overrides.map(target => {
+    return Array.from(overrides).map(target => {
       if (!target || typeof target.path !== 'string' || !target.path.startsWith('/') || target.path.includes('\0') || target.path.length > 4096) {
         throw new TypeError('Capacity target must have an absolute path');
       }
@@ -387,10 +417,15 @@ export function discoverCapacityTargets(text, overrides) {
     }).filter(target => !seen.has(target.path) && seen.add(target.path));
   }
   const seen = new Set();
-  return visibleMounts(mounts).filter(mount => localTypes.has(mount.fsType) || cephTypes.has(mount.fsType))
+  return visibleMounts(mounts).filter(mount => (mount.path === '/' || !pseudoTypes.has(mount.fsType)) &&
+      (mount.path === '/' || !defaultExcludedTypes.has(mount.fsType) || include.has(mount.fsType)) &&
+      (!include.size || include.has(mount.fsType)) && !exclude.has(mount.fsType))
     .sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))
     .filter(mount => {
-      const key = `${mount.fsType}:${mount.device}${cephTypes.has(mount.fsType) ? `:${mount.root}` : ''}`;
+      // Local bind mounts share whole-filesystem totals. Remote/unknown mounts
+      // may expose different subtrees or server-side capacity: never collapse
+      // them solely by device number (which is not universally meaningful).
+      const key = localTypes.has(mount.fsType) ? `${mount.fsType}:${mount.device}` : mount.path;
       if (seen.has(key)) return false;
       seen.add(key);
       return true;

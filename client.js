@@ -6,32 +6,42 @@ window.__ModuleLoader__.load({
     const TIMEOUT_MS = 8000;
     const STALE_MS = 6000;
     const HISTORY_MS = 60000;
-    // Cover 60 seconds even at the shortest accepted client cadence (250ms).
+    const CPU_HISTORY_MS = 10 * 60000;
+    // Bounded caches cover their windows even at the shortest accepted cadence (250ms).
     const HISTORY_SIZE = HISTORY_MS / 250 + 1;
+    const CPU_HISTORY_SIZE = CPU_HISTORY_MS / 250 + 1;
     const dictionaries = {
       en: {
         title: 'Resource monitor', open: 'Open resource monitor', close: 'Close resource monitor', retry: 'Retry',
         cpu: 'CPU', memory: 'Memory', disks: 'Disk I/O', network: 'Network', capacities: 'Storage capacity', processes: 'Processes',
         loading: 'Connecting…', live: 'Live', partial: 'Partial', stale: 'Stale', unavailable: '—', failed: 'Unavailable', paused: 'Paused',
-        statusLoading: 'Sampling', statusStale: 'Stale',
-        statusPaused: 'Paused (page hidden)', statusPartial: 'Partial',
+        statusLoading: 'Sampling…', statusStale: 'Data is out of date',
+        statusPaused: 'Updates paused while hidden', statusPartial: 'Some metrics could not be collected',
         errorNetwork: 'Host unreachable · auto-retry', errorTimeout: 'Timeout 8s · auto-retry',
         errorHttp: 'HTTP {status} · auto-retry',
         errorAuth: 'HTTP {status} · reconnect required',
         errorSchema: 'Unsupported data format',
         errorDialog: 'Dialog failed to open',
         hostUnknown: 'Host: —', cores: '{count} cores', hostLine: '{hostname} · {platform} · {cores}',
-        sampled: 'Sampled {time}', noSample: 'Not sampled', cadence: 'Metrics {metrics}s · Capacity {capacity}s',
+        sampled: 'Last sampled: {time}', noSample: 'Not sampled', cadence: 'Metrics {metrics}s · Capacity {capacity}s',
         uptime: 'Uptime {duration}', duration: '{days}d {hours}h {minutes}m',
-        cpuTotal: 'Total · 0–100%', load: 'Load · 1 / 5 / 15 min',
+        cpuTotal: 'Total · 0–100%',
         iowait: 'I/O wait', steal: 'Steal', core: 'Core {id}', perCore: 'Per-core usage',
         used: 'Used', available: 'Available', cached: 'Cached', swap: 'Swap', swapOff: 'Not configured',
         usedOf: '{used} / {total}', percent: '{value}%', read: 'Read', write: 'Write', receive: 'Receive', transmit: 'Transmit',
-        diskScope: 'Scope: local block devices',
-        networkScope: 'Scope: selected physical/VM leaf interfaces · excludes loopback, virtual bridges and tunnels',
+        diskScope: 'Default selection: local block devices',
+        networkScope: 'Default selection: name-filtered interfaces with topology de-duplication · excludes loopback and common bridge/tunnel names',
+        diskConfigured: 'configured devices', networkConfigured: 'configured interfaces',
+        selectionIncludes: 'Included: {names}', selectionExcludes: 'Excluded: {names}',
+        diskOverlap: 'Selecting dm/md and their backing devices together may double-count I/O',
+        networkOverlap: 'Selecting layered interfaces together may double-count traffic',
+        resourceScope: 'Resource scope: DSH-visible system',
+        resourceScopeTitle: 'Totals from proc and namespaces visible to DSH · not container quotas or guaranteed physical-host totals',
+        resourceUnsupported: 'Resource metrics unsupported ({platform}) · model health independent',
+        resourceUnavailable: 'Resource metrics unavailable ({platform}) · model health independent',
         devices: 'Devices', device: 'Device', interfaces: 'Interfaces', interface: 'Interface', iops: 'IOPS · R / W', await: 'Await', util: 'Busy',
         noDevices: 'No data', noInterfaces: 'No data',
-        minute: 'Last 1 min', history: '{label}: last minute, {count} samples',
+        minute: 'Last 1 min', history: '{label}: last {minutes} min, {count} samples',
         capacityCadence: 'Async · every {seconds}s', capacityLoading: 'Calculating…', capacityError: 'Unavailable', capacityTimeout: 'Timed out',
         noCapacities: 'No data', capacityFree: '{value} available',
         capacityStale: 'Stale', mountScope: 'Capacity source: mount (statfs)', mountScopeTitle: 'Quota semantics: depend on the mount driver',
@@ -42,8 +52,8 @@ window.__ModuleLoader__.load({
         notes: 'Collection errors ({count})', sampler: 'Sampler {value}', processSampler: 'Processes {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/s', milliseconds: '{value} ms',
-        every: 'every {seconds}s', loadShort: 'load {values}', diskShort: 'local block devices', netShort: 'selected interfaces',
-        hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: '{used} / {total} · {free} free',
+        every: 'every {seconds}s', diskShort: 'default devices', netShort: 'default interfaces',
+        hostSummary: '{hostname} · {cores} · up {uptime}', capacityUsed: 'Used {used} / {total} · Available {free}',
         cpuAverage: 'avg of {count} cores', sectionFailed: 'Collection failed',
         detailCommand: 'Command', detailCwd: 'Directory', detailParent: 'Parent', detailStarted: 'Started', detailState: 'State', detailThreads: 'Threads', detailCpuTime: 'CPU time', detailMemory: 'Memory',
         detailMemoryValue: 'RSS {rss} · virtual {vsz} · swap {swap}', detailStartedValue: '{time} · up {duration}',
@@ -51,54 +61,73 @@ window.__ModuleLoader__.load({
         detailExited: 'Exited', detailUnavailable: 'Unreadable', copy: 'Copy', copied: 'Copied', copyFailed: 'Copy failed', expand: 'Show details for {name}', collapse: 'Hide details for PID {pid}',
         'state.R': 'running', 'state.S': 'sleeping', 'state.D': 'I/O wait', 'state.Z': 'zombie', 'state.T': 'stopped', 'state.t': 'traced', 'state.I': 'idle', 'state.X': 'dead',
         overview: 'Overview', splitColumns: 'Resize columns', splitRows: 'Resize storage and processes', splitHint: 'Drag: resize · Double-click: reset',
-        model: 'Model', modelHealth: 'Model health', healthWindow: 'Last {count}', healthWindowPartial: 'Last {count}/{size}',
-        rpm: 'RPM', healthShort: 'Health', recentMinute: 'Last 1 min', recentValue: '{requests} req · health {health}',
-        recentTooltip: 'RPM: {requests} in the last minute · health: {health} over the last {count} chat attempts',
-        healthTooltip: 'Model health {value} · last {count}', agoDays: '{value} d', agoHours: '{value} h', agoMinutes: '{value} min',
-        healthInsufficient: 'No scored attempts',
-        healthNone: 'No finished chat requests', healthFew: 'Scored {count}/{min}', healthIdle: 'Idle {duration}', healthUnavailable: 'Unavailable',
-        'health.success': 'Succeeded', 'health.failure': 'Provider errors', 'health.config': 'Config errors',
-        'health.refused': 'Refused / quota', 'health.aborted': 'Cancelled',
-        latency: 'Duration p50 / p95', latencyTitle: 'Duration: dispatch → final chunk · successful only · p95: ≥ 20 samples', windowSince: 'Window start', lastError: 'Last error', lastErrorValue: '{code} · {time}',
-        modelCol: 'Model', healthCol: 'Health', errorsCol: 'Errors', p95: 'p95', perModel: 'Per model',
+        model: 'Model', modelHealth: 'Model health',
+        rpm: 'RPM', healthShort: 'Health',
+
+        recentTooltip: 'RPM: {requests} sent in the last minute · chat health: {health} from results finished in the last minute',
+        agoDays: '{value} d', agoHours: '{value} h', agoMinutes: '{value} min',
+
+        healthUnavailable: 'Unavailable',
+        'health.success': 'Succeeded', 'health.failure': 'Errors',
+
+        lastError: 'Last error', lastErrorValue: '{code} · {time}',
+        modelCol: 'Model', healthCol: 'Health', meanLatency: 'Mean', p50Latency: 'p50', p95: 'p95', perModel: 'Per model',
         rpmTitle: 'Requests sent in the last 60 seconds · this provider/model · all purposes, retries and in-flight requests included',
         modelWindowTitle: 'Last {size} finished requests per model · all purposes',
-        modelSamples: 'Health = succeeded ÷ (succeeded + provider errors) · last {size} finished requests · samples: {count}, scored: {scored} · all purposes',
-        modelErrorsTitle: 'Provider errors in the last {size} finished requests per model',
+
+        modelMeanNeedsReload: 'This Host has not provided the mean field · reload the resource monitor Host plugin, not just the page',
+        modelMeanNoSamples: 'No successful requests with a valid duration in this window',
+        modelMeanTitle: 'Arithmetic mean of successful request durations among the last {size} finished requests per model · all purposes · dispatch to final chunk, not time to first token',
+        modelP50Title: '50th percentile of successful request durations among the last {size} finished requests per model · all purposes · dispatch to final chunk, not time to first token',
         modelP95Title: 'p95 duration: dispatch → final chunk · successful requests among the last {size} finished per model · ≥20 successful samples',
-        modelTableNote: 'RPM: last 60 s · other stats: last {size} finished/model · select health for samples',
-        modelSamplesAction: '{model}: health {value} · sample details',
-        noModels: 'No data', byPurpose: 'By purpose',
-        'purpose.chat': 'Chat', 'purpose.compaction': 'Compaction', 'purpose.session-title': 'Title', 'purpose.auto-review': 'Auto review',
-        healthTimeline: 'Attempts/min · all purposes · {minutes} min', timelineStart: '{minutes} min ago', timelineEnd: 'now', timelinePeak: 'peak {count}/min', notScored: 'Not scored',
-        timelineAria: 'Last {minutes} min: {success} succeeded, {failure} provider errors, {other} not scored', purposeValue: '{health} · {count}',
+
+        noModels: 'No data', timelineUnavailable: 'Request history unavailable',
+        timelineStart: '{minutes} min ago', timelineEnd: 'now', timelinePeak: 'peak {count}/min', notScored: 'Cancelled',
+        timelineAria: 'Last {minutes} min: {success} succeeded, {failure} errors, {other} cancelled',
         seconds: '{value} s',
-        healthFormula: 'Health = succeeded ÷ (succeeded + provider errors) · window: last {size} · retries counted separately · not scored: config / refused / cancelled · headline: chat only',
-        healthNote: 'Outcome window {size}/row · since {time}',
+        healthFormula: 'Health = succeeded ÷ (succeeded + failed) · results finished in the last 60 seconds · provider, configuration, refusal and quota errors included · cancelled/in-flight excluded · headline: chat only',
+        modelHealthMinuteTitle: 'This model’s scored results finished in the last 60 seconds · all purposes', healthMinuteUnavailable: 'Minute health unavailable · reload the Host plugin', modelRpm: 'RPM',
+
+        capacityLast: 'Diagnostic code: {code}', customSelection: 'Custom selection',
+        hostLabel: 'Host: {hostname}',
+        capacityUnmounted: 'Mount is no longer available', capacityChanged: 'Mount changed — verify the path',
+        capacitySymlink: 'Link points to another mount', capacityDenied: 'No permission to read capacity',
+        capacityMissing: 'Path not found', capacityPathChanged: 'Path changed during sampling',
+        capacityInvalid: 'Invalid capacity path', capacityFailedCode: 'Capacity read failed ({code})',
+        processCpuColumn: 'CPU (1 core)',
+
       },
       zh: {
         title: '资源监控', open: '打开资源监控', close: '关闭资源监控', retry: '重试',
         cpu: 'CPU', memory: '内存', disks: '磁盘 I/O', network: '网络', capacities: '存储容量', processes: '进程',
         loading: '连接中…', live: '实时', partial: '部分缺失', stale: '已过期', unavailable: '—', failed: '不可用', paused: '已暂停',
-        statusLoading: '采样中', statusStale: '已过期',
-        statusPaused: '已暂停（页面隐藏）', statusPartial: '部分缺失',
+        statusLoading: '正在采样…', statusStale: '数据未更新',
+        statusPaused: '页面隐藏，暂停更新', statusPartial: '部分指标采集失败',
         errorNetwork: '主机不可达 · 自动重试', errorTimeout: '超时 8s · 自动重试',
         errorHttp: 'HTTP {status} · 自动重试',
         errorAuth: 'HTTP {status} · 需重新连接',
         errorSchema: '数据格式不支持',
         errorDialog: '无法打开弹窗',
         hostUnknown: '主机: —', cores: '{count} 核', hostLine: '{hostname} · {platform} · {cores}',
-        sampled: '采样 {time}', noSample: '未采样', cadence: '指标 {metrics} 秒 · 容量 {capacity} 秒',
+        sampled: '上次采样 {time}', noSample: '未采样', cadence: '指标 {metrics} 秒 · 容量 {capacity} 秒',
         uptime: '运行 {duration}', duration: '{days}天 {hours}小时 {minutes}分钟',
-        cpuTotal: '总占用 · 0–100%', load: '负载 · 1 / 5 / 15 分钟',
+        cpuTotal: '总占用 · 0–100%',
         iowait: 'I/O 等待', steal: '被抢占', core: '核心 {id}', perCore: '各核心占用',
         used: '已用', available: '可用', cached: '缓存', swap: '交换空间', swapOff: '未配置',
         usedOf: '{used} / {total}', percent: '{value}%', read: '读取', write: '写入', receive: '接收', transmit: '发送',
-        diskScope: '范围: 本地块设备',
-        networkScope: '范围: 选定物理/虚拟机叶子接口 · 排除回环、虚拟网桥与隧道',
+        diskScope: '默认选择: 本地块设备',
+        networkScope: '默认选择: 名称过滤与拓扑去重 · 排除回环及常见网桥/隧道名称',
+        diskConfigured: '配置的设备', networkConfigured: '配置的接口',
+        selectionIncludes: '包含: {names}', selectionExcludes: '排除: {names}',
+        diskOverlap: '同时选择 dm/md 及其底层设备可能重复计算 I/O',
+        networkOverlap: '同时选择分层接口可能重复计算流量',
+        resourceScope: '资源范围: DSH 可见系统',
+        resourceScopeTitle: '总量来自 DSH 可见的 proc 与命名空间 · 非容器配额，也不保证等于物理主机总量',
+        resourceUnsupported: '资源指标不受支持（{platform}）· 模型健康度独立统计',
+        resourceUnavailable: '资源指标不可用（{platform}）· 模型健康度独立统计',
         devices: '设备', device: '设备', interfaces: '接口', interface: '接口', iops: 'IOPS · 读 / 写', await: '等待', util: '繁忙度',
         noDevices: '无数据', noInterfaces: '无数据',
-        minute: '最近 1 分钟', history: '{label}：最近 1 分钟，{count} 个样本',
+        minute: '最近 1 分钟', history: '{label}：最近 {minutes} 分钟，{count} 个样本',
         capacityCadence: '异步 · 每 {seconds} 秒', capacityLoading: '计算中…', capacityError: '不可用', capacityTimeout: '已超时',
         noCapacities: '无数据', capacityFree: '可用 {value}',
         capacityStale: '已过期', mountScope: '容量来源: 挂载 (statfs)', mountScopeTitle: '配额口径: 取决于挂载驱动',
@@ -109,8 +138,8 @@ window.__ModuleLoader__.load({
         notes: '采集异常（{count}）', sampler: '采样耗时 {value}', processSampler: '进程采样 {value}',
         'unit.B': 'B', 'unit.KiB': 'KiB', 'unit.MiB': 'MiB', 'unit.GiB': 'GiB', 'unit.TiB': 'TiB', 'unit.PiB': 'PiB',
         perSecond: '{value}/秒', milliseconds: '{value} 毫秒',
-        every: '每 {seconds} 秒', loadShort: '负载 {values}', diskShort: '本地块设备', netShort: '选定接口',
-        hostSummary: '{hostname} · {cores} · 运行 {uptime}', capacityUsed: '{used} / {total} · 可用 {free}',
+        every: '每 {seconds} 秒', diskShort: '默认设备', netShort: '默认接口',
+        hostSummary: '{hostname} · {cores} · 运行 {uptime}', capacityUsed: '已用 {used} / {total} · 可用 {free}',
         cpuAverage: '{count} 核平均', sectionFailed: '采集失败',
         detailCommand: '命令', detailCwd: '目录', detailParent: '父进程', detailStarted: '启动', detailState: '状态', detailThreads: '线程', detailCpuTime: 'CPU 时间', detailMemory: '内存',
         detailMemoryValue: '实际 {rss} · 虚拟 {vsz} · Swap {swap}', detailStartedValue: '{time} · 运行 {duration}',
@@ -118,30 +147,41 @@ window.__ModuleLoader__.load({
         detailExited: '已退出', detailUnavailable: '不可读', copy: '复制', copied: '已复制', copyFailed: '复制失败', expand: '查看 {name} 的详情', collapse: '收起进程 {pid} 的详情',
         'state.R': '运行中', 'state.S': '睡眠', 'state.D': '等待 I/O', 'state.Z': '僵尸', 'state.T': '已停止', 'state.t': '被跟踪', 'state.I': '空闲', 'state.X': '已退出',
         overview: '资源概览', splitColumns: '调整左右栏宽度', splitRows: '调整存储与进程高度', splitHint: '拖动: 调整 · 双击: 恢复',
-        model: '模型', modelHealth: '模型健康度', healthWindow: '最近 {count} 次', healthWindowPartial: '最近 {count}/{size} 次',
-        rpm: 'RPM', healthShort: '健康度', recentMinute: '最近 1 分钟', recentValue: '{requests} 次 · 健康度 {health}',
-        recentTooltip: 'RPM: 最近 1 分钟 {requests} 次 · 健康度: 最近 {count} 次对话请求 {health}',
-        healthTooltip: '模型健康度 {value} · 最近 {count} 次', agoDays: '{value} 天', agoHours: '{value} 小时', agoMinutes: '{value} 分钟',
-        healthInsufficient: '无可计分请求',
-        healthNone: '暂无已结束的对话请求', healthFew: '计分 {count}/{min}', healthIdle: '空闲 {duration}', healthUnavailable: '不可用',
-        'health.success': '成功', 'health.failure': '服务商错误', 'health.config': '配置错误',
-        'health.refused': '拒绝 / 额度', 'health.aborted': '已取消',
-        latency: '耗时 p50 / p95', latencyTitle: '耗时: 发出 → 最后分片 · 仅成功请求 · p95: ≥ 20 样本', windowSince: '窗口起点', lastError: '最近错误', lastErrorValue: '{code} · {time}',
-        modelCol: '模型', healthCol: '健康度', errorsCol: '错误', p95: 'p95', perModel: '按模型',
+        model: '模型', modelHealth: '模型健康度',
+        rpm: 'RPM', healthShort: '健康度',
+
+        recentTooltip: 'RPM: 最近 1 分钟发送 {requests} 次 · 对话健康度: 最近 1 分钟已结束请求 {health}',
+        agoDays: '{value} 天', agoHours: '{value} 小时', agoMinutes: '{value} 分钟',
+
+        healthUnavailable: '不可用',
+        'health.success': '成功', 'health.failure': '错误',
+
+        lastError: '最近错误', lastErrorValue: '{code} · {time}',
+        modelCol: '模型', healthCol: '健康度', meanLatency: '平均', p50Latency: 'p50', p95: 'p95', perModel: '按模型',
         rpmTitle: '最近 60 秒内发出的请求数 · 当前服务商/模型 · 含全部用途、重试和进行中的请求',
         modelWindowTitle: '每模型最近 {size} 次已结束请求 · 全部用途',
-        modelSamples: '健康度 = 成功 ÷（成功 + 服务商错误）· 最近 {size} 次已结束请求 · 当前样本 {count} 次，可计分 {scored} 次 · 全部用途',
-        modelErrorsTitle: '每模型最近 {size} 次已结束请求中的服务商错误数',
+
+        modelMeanNeedsReload: 'Host 尚未提供平均值字段，请重载资源监控插件的 Host 端，仅刷新页面无效',
+        modelMeanNoSamples: '当前窗口没有带有效耗时的成功请求',
+        modelMeanTitle: '每模型最近 {size} 次已结束请求中，成功请求耗时的算术平均值 · 全部用途 · 从发出到最后分片，非首字延迟',
+        modelP50Title: '每模型最近 {size} 次已结束请求中，成功请求耗时的第 50 百分位数 · 全部用途 · 从发出到最后分片，非首字延迟',
         modelP95Title: 'p95 耗时：发出 → 最后分片 · 每模型最近 {size} 次已结束请求中的成功请求 · 至少 20 个成功样本',
-        modelTableNote: 'RPM：最近 60 秒 · 其余统计：每模型最近 {size} 次已结束请求 · 点击健康度查看样本',
-        modelSamplesAction: '{model}：健康度 {value} · 样本详情',
-        noModels: '无数据', byPurpose: '按用途',
-        'purpose.chat': '对话', 'purpose.compaction': '压缩', 'purpose.session-title': '标题', 'purpose.auto-review': '自动审查',
-        healthTimeline: '请求/分钟 · 全部用途 · {minutes} 分钟', timelineStart: '{minutes} 分钟前', timelineEnd: '现在', timelinePeak: '峰值 {count}/分钟', notScored: '不计分',
-        timelineAria: '最近 {minutes} 分钟：成功 {success} 次，服务商错误 {failure} 次，不计分 {other} 次', purposeValue: '{health} · {count} 次',
+
+        noModels: '无数据', timelineUnavailable: '请求历史不可用',
+        timelineStart: '{minutes} 分钟前', timelineEnd: '现在', timelinePeak: '峰值 {count}/分钟', notScored: '已取消',
+        timelineAria: '最近 {minutes} 分钟：成功 {success} 次，错误 {failure} 次，取消 {other} 次',
         seconds: '{value} 秒',
-        healthFormula: '健康度 = 成功 ÷ (成功 + 服务商错误) · 窗口: 最近 {size} 次 · 重试单独计数 · 不计分: 配置错误/拒绝/取消 · 总览: 仅对话',
-        healthNote: '结果窗口 {size} 次/项 · 统计起点 {time}',
+        healthFormula: '健康度 = 成功 ÷（成功 + 失败）· 最近 60 秒内结束的请求 · 服务商、配置、拒绝和额度错误均计失败 · 取消/进行中不计分 · 总览仅对话',
+        modelHealthMinuteTitle: '该模型最近 60 秒内结束的可计分请求 · 全部用途', healthMinuteUnavailable: '一分钟健康度不可用，请重载 Host 插件', modelRpm: 'RPM',
+
+        capacityLast: '诊断码：{code}', customSelection: '自定义选择',
+        hostLabel: '主机：{hostname}',
+        capacityUnmounted: '挂载已不可用', capacityChanged: '挂载已变化，请核对路径',
+        capacitySymlink: '链接指向其他挂载', capacityDenied: '无权限读取容量',
+        capacityMissing: '路径不存在', capacityPathChanged: '采样时路径发生变化',
+        capacityInvalid: '容量路径无效', capacityFailedCode: '容量读取失败（{code}）',
+        processCpuColumn: 'CPU（单核）',
+
       },
     };
 
@@ -226,7 +266,7 @@ window.__ModuleLoader__.load({
       return ERROR;
     }
     // Header colour policy: four discrete levels, so only crossing a threshold changes colour and
-    // a normal box shows none at all (level 0 keeps the theme text colour).
+    // a normal box shows none at all (level 0 keeps the theme text colour). Defaults:
     //   CPU, memory (higher is worse): <50 · 50–69 · 70–84 · ≥85
     //   RPM         (higher is worse): <30 · 30–59 · 60–89 · ≥90
     //   health      (lower is worse): ≥90 · 80–89 · 75–79 · <75
@@ -234,14 +274,50 @@ window.__ModuleLoader__.load({
     const RPM_TIERS = [30, 60, 90];
     const HEALTH_TIERS = [90, 80, 75];
     const ALARM_LEVEL = 3;
+    // Hosts validate configuration; older/malformed snapshots fall back per metric, not wholesale.
+    function alertSettings(data) {
+      const configured = data?.settings?.alertThresholds;
+      const thresholds = {};
+      for (const [key, fallback] of [['cpu', LOAD_TIERS], ['memory', LOAD_TIERS], ['rpm', RPM_TIERS], ['health', HEALTH_TIERS]]) {
+        const values = configured?.[key];
+        const maximum = key === 'rpm' ? 1_000_000 : 100;
+        const sorted = Array.isArray(values) && values.length === 3 && Array.from(values).every((value, index) =>
+          valid(value) && value <= maximum && (index === 0 || (key === 'health' ? value < values[index - 1] : value > values[index - 1])));
+        thresholds[key] = sorted ? [...values] : [...fallback];
+      }
+      return { thresholds, pulse: data?.settings?.alertPulse !== false };
+    }
     // Counts are not percentages: compare the value as reported, never clamped to 100.
     function loadLevel(value, tiers = LOAD_TIERS) {
       if (!valid(value)) return 0;
       return value >= tiers[2] ? ALARM_LEVEL : value >= tiers[1] ? 2 : value >= tiers[0] ? 1 : 0;
     }
-    function healthLevel(value) {
+    function healthLevel(value, tiers = HEALTH_TIERS) {
       if (!valid(value)) return 0;
-      return value < HEALTH_TIERS[2] ? ALARM_LEVEL : value < HEALTH_TIERS[1] ? 2 : value < HEALTH_TIERS[0] ? 1 : 0;
+      return value < tiers[2] ? ALARM_LEVEL : value < tiers[1] ? 2 : value < tiers[0] ? 1 : 0;
+    }
+    // Missing capability belongs to an older Host: preserve its existing section-level behavior.
+    const resourceCapability = (data) => ['unsupported', 'unavailable'].includes(data?.capabilities?.resources) ? data.capabilities.resources : 'supported';
+    const resourcesAvailable = (data) => resourceCapability(data) === 'supported';
+    function resourceNote(data, t) {
+      const capability = resourceCapability(data);
+      if (capability !== 'supported') {
+        const platform = typeof data?.host?.platform === 'string' && data.host.platform.trim() ? data.host.platform : t('unavailable');
+        return t(capability === 'unsupported' ? 'resourceUnsupported' : 'resourceUnavailable', { platform });
+      }
+      return data?.host?.scope === 'system-visible' ? t('resourceScope') : '';
+    }
+    // Include lists override defaults; exclusions win. Caption settings, not observed row count.
+    function selectionCaption(data, section, t) {
+      const disk = section === 'disks';
+      const names = (value) => Array.isArray(value) ? [...new Set(value.filter((name) => typeof name === 'string' && name.trim()).map((name) => name.trim()))] : [];
+      const includes = names(data?.settings?.[disk ? 'diskDevices' : 'networkInterfaces']);
+      const excludes = names(data?.settings?.[disk ? 'diskExcludeDevices' : 'networkExcludeInterfaces']);
+      const configured = includes.length > 0 || excludes.length > 0;
+      const title = [includes.length ? t('selectionIncludes', { names: includes.join(', ') }) : t(disk ? 'diskScope' : 'networkScope'),
+        excludes.length && t('selectionExcludes', { names: excludes.join(', ') }),
+        includes.length && t(disk ? 'diskOverlap' : 'networkOverlap')].filter(Boolean).join(' · ');
+      return { configured, label: t(configured ? (disk ? 'diskConfigured' : 'networkConfigured') : (disk ? 'diskShort' : 'netShort')), title };
     }
     // Inline style for a meter fill; stale data keeps the CSS idle grey.
     const fillStyle = (value, fresh, color = loadColor) => ({ width: `${clamp(value).toFixed(1)}%`, ...(fresh ? { backgroundColor: color(value) } : {}) });
@@ -250,23 +326,36 @@ window.__ModuleLoader__.load({
     // One-minute window over every purpose (Hosts before this field report null).
     const recentOf = (healthData) => healthData?.recent && typeof healthData.recent === 'object' ? healthData.recent : null;
     const windowSize = (healthData) => valid(healthData?.windowSize) ? healthData.windowSize : 100;
-    // A count window never ages and retries count separately, so colour is withheld for a
-    // handful of samples and for a rating whose last chat request is long past.
-    function healthRating(healthData, summary = healthData?.overall) {
-      const reliableAfter = valid(healthData?.reliableAfter) ? healthData.reliableAfter : 10;
-      const staleAfterMs = valid(healthData?.staleAfterMs) ? healthData.staleAfterMs : 30 * 60_000;
-      const scored = valid(summary?.scored) ? summary.scored : 0;
-      return {
-        scored, reliableAfter,
-        reliable: scored >= reliableAfter,
-        idle: valid(summary?.idleMs) && summary.idleMs > staleAfterMs,
-      };
+    // Only a real minute field can supply displayed health. Do not fall back to the
+    // cumulative count window when an older Host has not loaded the new statistics.
+    // Raw outcome categories remain separate on the wire. Derive the same aggregate
+    // for the minute rating and chart, including Hosts with the former scored formula.
+    function outcomeTotals(counts) {
+      const keys = ['success', 'failure', 'config', 'refused', 'aborted'];
+      if (!counts || !keys.every(key => Number.isSafeInteger(counts[key]) && counts[key] >= 0)) return null;
+      const failure = counts.failure + counts.config + counts.refused;
+      if (!Number.isSafeInteger(failure + counts.success + counts.aborted)) return null;
+      return { success: counts.success, failure, cancelled: counts.aborted };
+    }
+    function minuteHealth(summary) {
+      const recent = summary?.recent;
+      if (!recent || typeof recent !== 'object' || Array.isArray(recent) || recent.windowMs !== 60000) {
+        return { available: false, finished: 0, scored: 0, value: null };
+      }
+      const counts = outcomeTotals(recent);
+      if (!counts) return { available: false, finished: 0, scored: 0, value: null };
+      const scored = counts.success + counts.failure;
+      const finished = scored + counts.cancelled;
+      return { available: true, finished, scored, value: scored > 0 ? counts.success / scored * 100 : null };
     }
     function latency(value, t) {
       if (!valid(value)) return t('unavailable');
       return value < 1000 ? t('milliseconds', { value: Math.round(value) }) : t('seconds', { value: (value / 1000).toFixed(1) });
     }
-    const purposeLabel = (purpose, t) => Object.hasOwn(dictionaries.en, `purpose.${purpose}`) ? t(`purpose.${purpose}`) : purpose;
+    function meanLatencyTitle(item, size, t) {
+      if (!Object.hasOwn(item, 'meanMs')) return t('modelMeanNeedsReload');
+      return valid(item.meanMs) ? t('modelMeanTitle', { size }) : t('modelMeanNoSamples');
+    }
     // Total CPU is the average over every logical core (0–100%).
     const coreCount = (data) => valid(data?.host?.cpuCount) && data.host.cpuCount > 0 ? data.host.cpuCount
       : list(data?.cpu?.cores).length || null;
@@ -343,31 +432,40 @@ window.__ModuleLoader__.load({
     }
     const sectionFailed = (data, section) => list(data?.errors).some((error) => error.section === section);
     function sampleOf(data) {
+      const available = resourcesAvailable(data);
       return {
-        at: data.sampledAt, cpu: !sectionFailed(data, 'cpu') && valid(data.cpu?.percent) ? clamp(data.cpu.percent) : null,
-        memory: sectionFailed(data, 'memory') ? null : ratio(data.memory?.usedBytes, data.memory?.totalBytes),
-        read: sectionFailed(data, 'disks') ? null : data.disks?.readBytesPerSecond,
-        write: sectionFailed(data, 'disks') ? null : data.disks?.writeBytesPerSecond,
-        receive: sectionFailed(data, 'network') ? null : data.network?.receiveBytesPerSecond,
-        transmit: sectionFailed(data, 'network') ? null : data.network?.transmitBytesPerSecond,
+        at: data.sampledAt, cpu: available && !sectionFailed(data, 'cpu') && valid(data.cpu?.percent) ? clamp(data.cpu.percent) : null,
+        memory: !available || sectionFailed(data, 'memory') ? null : ratio(data.memory?.usedBytes, data.memory?.totalBytes),
+        read: !available || sectionFailed(data, 'disks') ? null : data.disks?.readBytesPerSecond,
+        write: !available || sectionFailed(data, 'disks') ? null : data.disks?.writeBytesPerSecond,
+        receive: !available || sectionFailed(data, 'network') ? null : data.network?.receiveBytesPerSecond,
+        transmit: !available || sectionFailed(data, 'network') ? null : data.network?.transmitBytesPerSecond,
       };
     }
     const sampleAge = (state) => valid(state.freshAt) ? Math.max(0, state.now - state.freshAt) : Infinity;
     const hostNow = (state) => (state.data?.sampledAt ?? 0) + (valid(state.freshAt) ? sampleAge(state) : 0);
-    function appendSample(history, data) {
-      const sample = sampleOf(data);
+    function appendPoint(history, sample, windowMs, limit) {
       const latest = history[history.length - 1];
       if (latest && sample.at < latest.at) return history;
-      return [...history.filter((item) => item.at !== sample.at && item.at >= sample.at - HISTORY_MS), sample].slice(-HISTORY_SIZE);
+      return [...history.filter((item) => item.at !== sample.at && item.at >= sample.at - windowMs), sample].slice(-limit);
     }
+    function appendSample(history, data) {
+      return appendPoint(history, sampleOf(data), HISTORY_MS, HISTORY_SIZE);
+    }
+    function appendCpuSample(history, data) {
+      const { at, cpu } = sampleOf(data);
+      return appendPoint(history, { at, cpu }, CPU_HISTORY_MS, CPU_HISTORY_SIZE);
+    }
+    const visibleSamples = (history, endAt, windowMs = HISTORY_MS) =>
+      history.filter(sample => sample.at >= endAt - windowMs && sample.at <= endAt);
     // Nulls and long gaps break the line instead of manufacturing zero usage.
-    function sparkPath(history, key, ceiling, endAt, intervalMs = POLL_MS) {
+    function sparkPath(history, key, ceiling, endAt, intervalMs = POLL_MS, windowMs = HISTORY_MS) {
       const end = endAt ?? history[history.length - 1]?.at ?? 0;
       let previous = null;
       let result = '';
       for (const sample of history) {
-        if (!valid(sample[key]) || sample.at < end - HISTORY_MS || sample.at > end) { previous = null; continue; }
-        const x = 280 * (sample.at - (end - HISTORY_MS)) / HISTORY_MS;
+        if (!valid(sample[key]) || sample.at < end - windowMs || sample.at > end) { previous = null; continue; }
+        const x = 280 * (sample.at - (end - windowMs)) / windowMs;
         const y = 42 - Math.min(1, sample[key] / Math.max(1, ceiling)) * 38;
         const join = previous !== null && sample.at - previous <= intervalMs * 2.5;
         result += `${join ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
@@ -377,14 +475,18 @@ window.__ModuleLoader__.load({
       }
       return result;
     }
+    // Unsupported resources are a stable capability shown in the dedicated note,
+    // not a collection failure. Keep genuine unavailable/section failures visible.
+    const collectionErrors = (data) => list(data?.errors).filter(error =>
+      !(resourceCapability(data) === 'unsupported' && error.section === 'resources'));
     function health(state) {
       if (state.data && (state.error || sampleAge(state) >= staleAfter(state.data))) return 'stale';
       if (state.hidden) return 'paused';
       if (state.error) return 'failed';
       if (!state.data) return 'loading';
-      return list(state.data.errors).length ? 'partial' : 'live';
+      return collectionErrors(state.data).length ? 'partial' : 'live';
     }
-    const sectionFresh = (state, section) => !!state.data && health(state) !== 'stale' && !sectionFailed(state.data, section);
+    const sectionFresh = (state, section) => !!state.data && resourcesAvailable(state.data) && health(state) !== 'stale' && !sectionFailed(state.data, section);
     function capacityView(state, item) {
       const hasCapacity = valid(item.totalBytes) && valid(item.usedBytes) && valid(item.availableBytes);
       const old = !valid(item.sampledAt) || hostNow(state) - item.sampledAt > capacityInterval(state.data) * 1.5;
@@ -393,6 +495,16 @@ window.__ModuleLoader__.load({
       const statusKey = item.status === 'ok' || refreshing ? (fresh ? null : 'capacityStale')
         : ({ loading: 'capacityLoading', error: 'capacityError', timeout: 'capacityTimeout' }[item.status] ?? 'capacityError');
       return { hasCapacity, fresh, statusKey };
+    }
+    function capacityProblem(item, statusKey, t) {
+      if (!statusKey) return null;
+      if (item.status !== 'error') return t(statusKey);
+      const reasons = { UNMOUNTED: 'capacityUnmounted', MOUNT_CHANGED: 'capacityChanged',
+        CROSS_MOUNT_SYMLINK: 'capacitySymlink', TARGET_PATH_CHANGED: 'capacityPathChanged',
+        EACCES: 'capacityDenied', EPERM: 'capacityDenied', ENOENT: 'capacityMissing',
+        STATFS_TIMEOUT: 'capacityTimeout', INVALID_TARGET: 'capacityInvalid' };
+      const key = Object.hasOwn(reasons, item.error) ? reasons[item.error] : null;
+      return key ? t(key) : item.error ? t('capacityFailedCode', { code: item.error }) : t('capacityError');
     }
     function errorText(error, t) {
       if (!error) return '';
@@ -452,7 +564,7 @@ window.__ModuleLoader__.load({
     // A single store per apply owns polling across all session docks and the root overlay.
     // The injected clock/transport are plain interfaces so tests require neither React nor a DOM.
     function createStore(env) {
-      let state = { data: null, freshAt: null, history: [], open: false, sort: 'cpu', expandedPid: null, error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false };
+      let state = { data: null, freshAt: null, history: [], cpuHistory: [], open: false, sort: 'cpu', expandedPid: null, error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false };
       const listeners = new Set();
       let docks = 0;
       let overlays = 0;
@@ -516,7 +628,8 @@ window.__ModuleLoader__.load({
           {
             const reset = state.data && data.sampledAt < state.data.sampledAt;
             const freshAt = !state.data || data.sampledAt !== state.data.sampledAt ? env.now() : state.freshAt;
-            publish({ data, freshAt, history: appendSample(reset ? [] : state.history, data), error: null,
+            publish({ data, freshAt, history: appendSample(reset ? [] : state.history, data),
+              cpuHistory: appendCpuSample(reset ? [] : state.cpuHistory, data), error: null,
               detailPending: state.open && (!request.detail || request.sort !== state.sort || request.pid !== state.expandedPid),
             });
             armStale();
@@ -612,8 +725,8 @@ window.__ModuleLoader__.load({
       return store;
     }
 
-    // Visual rules: neutral text (label-primary/secondary) only; colour is reserved for data
-    // marks (meters, sparklines, status dots). Load tone: <80 success, 80-90 warn, >=90 error.
+    // Neutral labels; data marks use theme colours. Header values use the configured discrete
+    // alert tiers, while panel meters retain their continuous utilisation/health colours.
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
@@ -623,12 +736,13 @@ window.__ModuleLoader__.load({
 .dshr-pill [data-stale=true]{color:var(--dsw-alias-label-secondary)}
 .dshr-pill b[data-level="1"]{color:var(--dsw-alias-state-warn-primary);color:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 80%,var(--dsw-alias-label-primary))}
 .dshr-pill b[data-level="2"]{color:var(--dsw-alias-state-warn-primary);color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 45%,var(--dsw-alias-state-warn-primary))}
-.dshr-pill b[data-level="3"]{color:var(--dsw-alias-state-error-primary);animation:dshr-alarm 1.4s ease-in-out infinite}
+.dshr-pill b[data-level="3"]{color:var(--dsw-alias-state-error-primary)}
+.dshr-pill[data-pulse=true] b[data-level="3"]{animation:dshr-alarm 1.4s ease-in-out infinite}
 @keyframes dshr-alarm{0%,100%{color:var(--dsw-alias-state-error-primary);opacity:1}50%{color:var(--dsw-alias-state-warn-primary);opacity:.6}}
 .dshr-pill .dshr-dot{grid-column:5;grid-row:1 / 3;align-self:center}
 .dshr-dock .dshr-retry{padding:2px 8px}
 .dshr-fill{transition:width .4s ease,background-color .4s ease}
-@media(prefers-reduced-motion:reduce){.dshr-fill,.dshr-pill b{transition:none}.dshr-pill b[data-level="3"]{animation:none;color:var(--dsw-alias-state-error-primary);opacity:1}}
+@media(prefers-reduced-motion:reduce){.dshr-fill,.dshr-pill b{transition:none}.dshr-pill[data-pulse=true] b[data-level="3"]{animation:none;color:var(--dsw-alias-state-error-primary);opacity:1}}
 .dshr-mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums}
 .dshr-fill[data-tone=normal]{background:var(--dsw-alias-state-success-primary)}
 .dshr-fill[data-tone=elevated]{background:var(--dsw-alias-state-warn-primary)}
@@ -663,7 +777,9 @@ window.__ModuleLoader__.load({
 .dshr-dialog .dshr-close{border-color:transparent;width:28px;padding:0;font-size:18px;line-height:1}
 .dshr-banner{flex:none;padding:6px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);border-inline-start:3px solid var(--dsw-alias-state-warn-primary);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent)}
 .dshr-banner[data-health=failed]{border-inline-start-color:var(--dsw-alias-state-error-primary);background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 10%,transparent)}
+.dshr-resource-note{flex:none;font-size:11px;line-height:1.5;padding:6px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .dshr-body{flex:1;min-height:0;overflow:hidden;display:grid;grid-template-columns:minmax(0,var(--dshr-split-x,58%)) 8px minmax(0,1fr)}
+.dshr-body[data-resources=false]{grid-template-columns:minmax(0,1fr)}
 .dshr-col{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column}
 .dshr-side{display:grid;grid-template-rows:minmax(0,var(--dshr-split-y,38%)) 8px minmax(0,1fr);overflow:hidden}
 .dshr-pane{min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain}
@@ -711,8 +827,9 @@ window.__ModuleLoader__.load({
 .dshr-table .dshr-num{text-align:end}
 .dshr-procs .dshr-scroll{flex:1;min-height:0}
 .dshr-procs .dshr-table{table-layout:fixed;min-width:360px}
-.dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:72px}.dshr-procs col.dshr-c-mem{width:88px}
+.dshr-procs col.dshr-c-pid{width:64px}.dshr-procs col.dshr-c-user{width:88px}.dshr-procs col.dshr-c-cpu{width:88px}.dshr-procs col.dshr-c-mem{width:88px}
 .dshr-procs td{overflow:hidden;text-overflow:ellipsis}
+.dshr-procs th{white-space:normal}
 .dshr-proc-row{cursor:pointer}
 .dshr-proc-row[data-open=true]>td{background:var(--dsw-alias-bg-layer-1)}
 .dshr-dialog .dshr-proc-toggle{border:0;padding:0;min-height:0;background:transparent;color:inherit;font:inherit;text-align:start;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;border-radius:3px}
@@ -740,14 +857,17 @@ window.__ModuleLoader__.load({
 .dshr-foot{margin-top:6px!important;color:var(--dsw-alias-label-secondary)}
 .dshr-empty{padding:6px 0;color:var(--dsw-alias-label-secondary)}
 .dshr-health{flex:1;display:flex;flex-direction:column;min-height:0}
-.dshr-health-sum{flex:none;max-width:45%;text-align:end}
-.dshr-models{flex:none;max-height:200px}
-.dshr-models .dshr-table{table-layout:fixed;min-width:480px}
-.dshr-model-note{caption-side:top;text-align:start;white-space:normal;overflow-wrap:anywhere;font-size:11px;line-height:1.5;padding-bottom:4px;color:var(--dsw-alias-label-secondary)}
-.dshr-dialog .dshr-samples-toggle{font:inherit;color:inherit;background:none;border:0;border-radius:2px;padding:0;min-height:24px;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
-.dshr-dialog .dshr-samples-toggle:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:-2px}
-.dshr-models col.dshr-c-health{width:76px}.dshr-models col.dshr-c-count{width:64px}.dshr-models col.dshr-c-lat{width:80px}.dshr-models col.dshr-c-err{width:150px}
-.dshr-models td,.dshr-models th{overflow:hidden;text-overflow:ellipsis}
+.dshr-models{flex:none;max-height:200px;max-width:100%}
+.dshr-models .dshr-table{table-layout:fixed;width:100%;min-width:0}
+.dshr-models col.dshr-c-model{width:28%}
+.dshr-models col.dshr-c-metric{width:12%}
+.dshr-models td,.dshr-models th{padding:3px 3px;white-space:normal;overflow-wrap:anywhere}
+.dshr-models .dshr-num{text-align:center}
+.dshr-models [data-health-idle=true]{color:var(--dsw-alias-label-secondary)}
+.dshr-models td:last-child,.dshr-models th:last-child{padding-inline-end:3px}
+.dshr-models .dshr-hdot{width:4px;height:4px;margin-inline-end:3px}
+.dshr-model-name,.dshr-model-provider{display:block;white-space:normal;overflow-wrap:anywhere}
+.dshr-model-provider{font-size:11px;color:var(--dsw-alias-label-secondary)}
 .dshr-hdot{display:inline-block;width:6px;height:6px;border-radius:50%;margin-inline-end:6px;vertical-align:middle;background:var(--dsw-alias-state-idle-primary)}
 .dshr-timeline{flex:1;display:flex;flex-direction:column;min-height:96px;margin-top:10px}
 .dshr-tl-head{display:flex;justify-content:space-between;flex-wrap:wrap;gap:2px 12px;color:var(--dsw-alias-label-secondary)}
@@ -772,7 +892,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, healthRating, ago, latency, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, appendSample, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, ago, latency, meanLatencyTitle, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -855,13 +975,15 @@ window.__ModuleLoader__.load({
             ...(known ? { 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': clamp(value) } : {}),
           }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? tone(value) : 'unknown', style: fillStyle(value, fresh, color) }));
         }
-        function Spark({ state, series, label, ceiling }) {
+        function Spark({ state, series, label, ceiling, history = state.history, windowMs = HISTORY_MS }) {
           const endAt = hostNow(state);
-          const maximum = ceiling ?? Math.max(1, ...state.history.flatMap((point) => series.map((key) => valid(point[key]) ? point[key] : 0)));
+          const visible = visibleSamples(history, endAt, windowMs);
+          const maximum = ceiling ?? Math.max(1, ...visible.flatMap((point) => series.map((key) => valid(point[key]) ? point[key] : 0)));
+          const description = t('history', { label, minutes: windowMs / 60000, count: visible.length });
           return h('svg', { className: 'dshr-spark', viewBox: '0 0 280 46', preserveAspectRatio: 'none', role: 'img',
-            'aria-label': t('history', { label, count: state.history.filter((point) => point.at >= endAt - HISTORY_MS && point.at <= endAt).length }),
-          }, h('path', { className: 'dshr-spark-base', d: 'M0,43H280', fill: 'none' }),
-          series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-s2' : ''}`, d: sparkPath(state.history, key, maximum, endAt, interval(state.data)) })));
+            'aria-label': description,
+          }, h('title', null, description), h('path', { className: 'dshr-spark-base', d: 'M0,43H280', fill: 'none' }),
+          series.map((key, index) => h('path', { key, className: `dshr-spark-line${index ? ' dshr-s2' : ''}`, d: sparkPath(visible, key, maximum, endAt, interval(state.data), windowMs) })));
         }
         // swatch: undefined = none, 0 = primary series (solid), 1 = secondary series (dashed).
         function Kv({ label, value, swatch, title }) {
@@ -887,46 +1009,42 @@ window.__ModuleLoader__.load({
           const data = state.data;
           const status = health(state);
           const fresh = (section) => sectionFresh(state, section);
-          const cpuValue = data?.cpu?.percent;
-          const memoryValue = ratio(data?.memory?.usedBytes, data?.memory?.totalBytes);
-          // Two rows of plain numbers: CPU | memory, then model RPM | model health. Both model
-          // figures cover every purpose over the last minute, so an idle minute reads "0 · —"
-          // by itself instead of showing an old rating. Exact sizes and counts live in the tooltip.
+          const { thresholds, pulse } = alertSettings(data);
+          const resourceData = resourcesAvailable(data) ? data : null;
+          const cpuValue = resourceData?.cpu?.percent;
+          const memoryValue = ratio(resourceData?.memory?.usedBytes, resourceData?.memory?.totalBytes);
+          // RPM counts all-purpose sends; health rates chat finishes. Both roll over
+          // sixty seconds. An empty scored window must never keep displaying 100%.
           const recent = recentOf(llmHealthOf(data));
           const recentFresh = status !== 'stale' && !!recent;
-          const rpm = valid(recent?.requests) ? String(recent.requests) : t('unavailable');
+          const rpm = requestCount(recent?.requests, t);
           // stale: out-of-date data (grey). level: 0 keeps the plain text colour, 1–2 colour the
-          // digit, 3 pulses it. Missing values and unusable windows stay at level 0.
+          // digit, 3 uses alarm colour and optionally pulses. Missing/unusable values stay at 0.
           const cell = (key, label, value, stale, level = 0) => [
             h('span', { className: 'dshr-pm-label', key: `${key}-label` }, label),
             h('b', { className: 'dshr-mono dshr-pm-value', key: `${key}-value`, 'data-stale': stale,
               'data-level': !stale && level ? String(level) : undefined }, value),
           ];
-          // Health reads the stable count window (last 100 chat attempts), not the last minute: a
-          // minute holds too few requests, so its colour would flip as attempts slide in and out.
-          // Coloured once it holds enough scored attempts and the last chat is recent; else plain.
           const healthData = llmHealthOf(data);
-          const overall = healthData?.overall;
-          const rating = healthRating(healthData);
-          const healthFresh = status !== 'stale' && !!healthData;
-          const healthColored = valid(overall?.healthPercent) && rating.reliable && !rating.idle;
-          const recentTip = !healthData ? `${t('modelHealth')} ${t('healthUnavailable')}`
-            : t('recentTooltip', { requests: recent?.requests ?? 0, health: percent(overall.healthPercent, t), count: overall.attempts ?? 0 });
+          const rating = minuteHealth(healthData?.overall);
+          const healthFresh = status !== 'stale' && rating.available && valid(rating.value);
+          const recentTip = !healthData ? `${t('modelHealth')} ${t(data ? 'healthUnavailable' : 'statusLoading')}`
+            : !rating.available ? t('healthMinuteUnavailable') : t('recentTooltip', { requests: requestCount(recent?.requests, t), health: percent(rating.value, t) });
           const tooltip = state.dialogError ? t('errorDialog')
-            : [t('open'), t(status), `${t('memory')} ${memoryAmount(data?.memory, t)}`, recentTip].join(' · ');
+            : [t('open'), t(status), `${t('memory')} ${memoryAmount(resourceData?.memory, t)}`, recentTip, resourceNote(data, t)].filter(Boolean).join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
             h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
-              h('button', { type: 'button', className: 'dshr-pill', title: tooltip,
+              h('button', { type: 'button', className: 'dshr-pill', title: tooltip, 'data-pulse': pulse,
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
               },
               // CPU, memory and RPM climb through the same three levels; health descends through them.
-              cell('cpu', t('cpu'), percent(cpuValue, t), !fresh('cpu'), fresh('cpu') ? loadLevel(cpuValue) : 0),
-              cell('memory', t('memory'), percent(memoryValue, t), !fresh('memory'), fresh('memory') ? loadLevel(memoryValue) : 0),
-              cell('rpm', t('rpm'), rpm, !recentFresh, recentFresh ? loadLevel(recent?.requests, RPM_TIERS) : 0),
-              // Success ÷ (success + provider errors) over the last 100 chat attempts.
-              cell('health', t('healthShort'), percent(overall?.healthPercent, t), !healthFresh,
-                healthColored ? healthLevel(overall.healthPercent) : 0),
+              cell('cpu', t('cpu'), percent(cpuValue, t), !fresh('cpu'), fresh('cpu') ? loadLevel(cpuValue, thresholds.cpu) : 0),
+              cell('memory', t('memory'), percent(memoryValue, t), !fresh('memory'), fresh('memory') ? loadLevel(memoryValue, thresholds.memory) : 0),
+              cell('rpm', t('rpm'), rpm, !recentFresh, recentFresh ? loadLevel(recent?.requests, thresholds.rpm) : 0),
+              // No scored finishes in the last minute: a gray dash, no alarm level.
+              cell('health', t('healthShort'), percent(rating.value, t), !healthFresh,
+                healthFresh ? healthLevel(rating.value, thresholds.health) : 0),
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
@@ -934,12 +1052,11 @@ window.__ModuleLoader__.load({
         function Cpu({ state }) {
           const cpu = state.data?.cpu;
           const fresh = sectionFresh(state, 'cpu');
-          const loads = [0, 1, 2].map((i) => number(cpu?.load?.[i], 2) ?? t('unavailable')).join(' · ');
-          return h(Section, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu'), aside: t('loadShort', { values: loads }), asideTitle: t('load') },
+          return h(Section, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu') },
             h('div', { className: 'dshr-lead' },
               h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(cpu?.percent) ? 'known' : 'unknown' }, percent(cpu?.percent, t)),
               coreCount(state.data) && h('span', { className: 'dshr-muted dshr-cpu-meaning' }, t('cpuAverage', { count: coreCount(state.data) })),
-              h(Spark, { state, series: ['cpu'], label: t('cpu'), ceiling: 100 })),
+              h(Spark, { state, history: state.cpuHistory, windowMs: CPU_HISTORY_MS, series: ['cpu'], label: t('cpu'), ceiling: 100 })),
             h('div', { className: 'dshr-kvs' },
               h(Kv, { label: t('iowait'), value: percent(cpu?.iowaitPercent, t) }), h(Kv, { label: t('steal'), value: percent(cpu?.stealPercent, t) })),
             h('div', { className: 'dshr-cores', tabIndex: 0, role: 'region', 'aria-label': t('perCore') }, list(cpu?.cores).map((core) => h('div', { className: 'dshr-core', key: core.id },
@@ -974,7 +1091,8 @@ window.__ModuleLoader__.load({
         function Disk({ state }) {
           const disks = state.data?.disks;
           const devices = list(disks?.devices);
-          return h(Section, { title: t('disks'), stale: sectionFailed(state.data, 'disks'), aside: t('diskShort'), asideTitle: t('diskScope') },
+          const caption = selectionCaption(state.data, 'disks', t);
+          return h(Section, { title: t('disks'), stale: sectionFailed(state.data, 'disks'), aside: caption.configured ? t('customSelection') : null, asideTitle: caption.title },
             h(IoLead, { state, first: 'read', second: 'write', firstValue: disks?.readBytesPerSecond, secondValue: disks?.writeBytesPerSecond, series: ['read', 'write'], label: t('disks') }),
             // Per-device rows carry IOPS, latency and busy time, which the totals do not.
             devices.length ? h(Table, { label: t('devices'), headers: ['device', 'read', 'write', 'iops', 'await', 'util'], rows: devices.map((device) => [
@@ -985,7 +1103,8 @@ window.__ModuleLoader__.load({
         function Network({ state }) {
           const network = state.data?.network;
           const interfaces = list(network?.interfaces);
-          return h(Section, { title: t('network'), stale: sectionFailed(state.data, 'network'), aside: t('netShort'), asideTitle: t('networkScope') },
+          const caption = selectionCaption(state.data, 'network', t);
+          return h(Section, { title: t('network'), stale: sectionFailed(state.data, 'network'), aside: caption.configured ? t('customSelection') : null, asideTitle: caption.title },
             h(IoLead, { state, first: 'receive', second: 'transmit', firstValue: network?.receiveBytesPerSecond, secondValue: network?.transmitBytesPerSecond, series: ['receive', 'transmit'], label: t('network') }),
             // One interface would only repeat the totals above.
             interfaces.length > 1 ? h(Table, { label: t('interfaces'), headers: ['interface', 'receive', 'transmit'], rows: interfaces.map((item) => [item.name, rate(item.receiveBytesPerSecond, t), rate(item.transmitBytesPerSecond, t)]) })
@@ -993,20 +1112,23 @@ window.__ModuleLoader__.load({
         }
         const failureText = (failure) => !failure ? null
           : `${failure.code}${valid(failure.status) && !String(failure.code).startsWith('HTTP_') ? ` · HTTP ${failure.status}` : ''}`;
-        // Stacked per-minute bars: succeeded (bottom), provider errors, then attempts that are not scored.
+        // Stacked per-minute bars: succeeded (bottom), all errors, then cancellations.
         function Timeline({ timeline, fresh, bucketMs }) {
           const minutes = Math.round(timeline.length * (valid(bucketMs) ? bucketMs : 60000) / 60000);
           const width = 600;
           const height = 100;
           const slot = width / timeline.length;
-          const other = (bucket) => (bucket.config ?? 0) + (bucket.refused ?? 0) + (bucket.aborted ?? 0);
-          const peak = Math.max(0, ...timeline.map((bucket) => (bucket.success ?? 0) + (bucket.failure ?? 0) + other(bucket)));
+          const totals = timeline.map(outcomeTotals);
+          if (totals.some(counts => counts === null)) {
+            return h('p', { className: 'dshr-empty' }, t('timelineUnavailable'));
+          }
+          const peak = Math.max(0, ...totals.map(counts => counts.success + counts.failure + counts.cancelled));
           const scale = (height - 2) / Math.max(1, peak);
-          const sums = timeline.reduce((sum, bucket) => ({ success: sum.success + (bucket.success ?? 0), failure: sum.failure + (bucket.failure ?? 0), other: sum.other + other(bucket) }), { success: 0, failure: 0, other: 0 });
+          const sums = totals.reduce((sum, counts) => ({ success: sum.success + counts.success, failure: sum.failure + counts.failure, other: sum.other + counts.cancelled }), { success: 0, failure: 0, other: 0 });
           const rects = [];
-          timeline.forEach((bucket, index) => {
+          totals.forEach((counts, index) => {
             let y = height;
-            for (const [kind, count] of [['ok', bucket.success ?? 0], ['err', bucket.failure ?? 0], ['other', other(bucket)]]) {
+            for (const [kind, count] of [['ok', counts.success], ['err', counts.failure], ['other', counts.cancelled]]) {
               if (!(count > 0)) continue;
               // Keep single attempts visible, but never let the stack leave the chart.
               const barHeight = Math.min(y, Math.max(1.5, count * scale));
@@ -1017,7 +1139,7 @@ window.__ModuleLoader__.load({
           });
           const legend = (kind, key) => h('span', { className: 'dshr-lg', key }, h('i', { className: `dshr-tl-${kind}`, 'aria-hidden': true }), t(key));
           return h('div', { className: 'dshr-timeline', 'data-fresh': fresh },
-            h('div', { className: 'dshr-tl-head' }, h('span', null, t('healthTimeline', { minutes })),
+            h('div', { className: 'dshr-tl-head' },
               h('span', { className: 'dshr-tl-legend' }, legend('ok', 'health.success'), legend('err', 'health.failure'), legend('other', 'notScored'))),
             h('svg', { className: 'dshr-tl', viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': t('timelineAria', { ...sums, minutes }) },
               h('path', { className: 'dshr-spark-base', d: `M0,${height - 0.5}H${width}`, fill: 'none' }), rects),
@@ -1025,95 +1147,63 @@ window.__ModuleLoader__.load({
               peak > 0 && h('span', null, t('timelinePeak', { count: peak })), h('span', null, t('timelineEnd'))));
         }
         function ModelHealth({ state, locale }) {
-          const [sampleKey, setSampleKey] = React.useState(null);
-          const sampleId = React.useId();
           const healthData = llmHealthOf(state.data);
           const size = windowSize(healthData);
           if (!healthData) {
             return h(Section, { title: t('modelHealth'), className: 'dshr-health' }, h('p', { className: 'dshr-empty' }, t(state.data ? 'healthUnavailable' : 'statusLoading')));
           }
           const overall = healthData.overall;
-          const value = overall.healthPercent;
-          const rating = healthRating(healthData);
+          const rating = minuteHealth(overall);
+          const value = rating.value;
           const fresh = health(state) !== 'stale';
           const models = list(healthData.models);
-          const sampleModel = models.find(item => modelRowKey(item) === sampleKey);
-          const sampleText = (item) => t('modelSamples', {
-            size, count: requestCount(item.attempts, t), scored: requestCount(item.scored, t),
-          });
-          const purposes = list(healthData.purposes);
           const timeline = list(healthData.timeline);
-          const attempted = overall.attempts > 0;
-          // The counts below already say how many succeeded; only explain a missing rating.
-          const summary = !attempted ? t('healthNone')
-            : !valid(value) ? t('healthInsufficient')
-              : rating.idle ? t('healthIdle', { duration: ago(overall.idleMs, t) })
-                : !rating.reliable ? t('healthFew', { count: rating.scored, min: rating.reliableAfter }) : null;
-          const windowLabel = t((overall.attempts ?? 0) < size ? 'healthWindowPartial' : 'healthWindow', { count: overall.attempts ?? 0, size });
-          // A single chat-only purpose would just repeat the headline.
-          const showPurposes = purposes.length > 1 || (purposes.length === 1 && purposes[0].purpose !== 'chat');
           const healthCell = (item) => {
-            const itemRating = healthRating(healthData, item);
-            const coloured = fresh && itemRating.reliable && !itemRating.idle;
-            const key = modelRowKey(item);
-            return h('td', { className: 'dshr-num dshr-mono' },
-              h('button', { type: 'button', className: 'dshr-samples-toggle', title: sampleText(item),
-                'aria-label': t('modelSamplesAction', { model: `${item.provider}/${item.model}`, value: percent(item.healthPercent, t) }),
-                'aria-expanded': sampleKey === key, 'aria-controls': sampleId,
-                onClick: () => setSampleKey(current => current === key ? null : key),
-              },
-              valid(item.healthPercent) && h('i', { className: 'dshr-hdot', 'aria-hidden': true, style: coloured ? { backgroundColor: healthColor(item.healthPercent) } : undefined }),
-              percent(item.healthPercent, t)));
+            const itemRating = minuteHealth(item);
+            const coloured = fresh && valid(itemRating.value);
+            return h('td', { className: 'dshr-num dshr-mono', 'data-health-idle': !coloured,
+              title: itemRating.available ? t('modelHealthMinuteTitle') : t('healthMinuteUnavailable') },
+              h('i', { className: 'dshr-hdot', 'aria-hidden': true, style: coloured ? { backgroundColor: healthColor(itemRating.value) } : undefined }),
+              percent(itemRating.value, t));
           };
-          return h(Section, { title: t('modelHealth'), className: 'dshr-health', aside: windowLabel, asideTitle: t('healthFormula', { size }) },
-            h('div', { className: 'dshr-lead' },
-              h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(value) ? 'known' : 'unknown' }, percent(value, t)),
-              h(Bar, { value, label: t('modelHealth'), fresh: fresh && rating.reliable && !rating.idle, tone: healthTone, color: healthColor }),
-              summary && h('span', { className: 'dshr-muted dshr-health-sum' }, summary)),
-            attempted && h('div', { className: 'dshr-kvs' },
-              recentOf(healthData) && h(Kv, { label: t('recentMinute'), value: t('recentValue', { requests: recentOf(healthData).requests ?? 0, health: percent(recentOf(healthData).healthPercent, t) }) }),
-              ['success', 'failure', 'config', 'refused', 'aborted'].map((kind) => h(Kv, { key: kind, label: t(`health.${kind}`), value: valid(overall[kind]) ? overall[kind] : 0 })),
-              h(Kv, { label: t('latency'), title: t('latencyTitle'), value: `${latency(overall.p50Ms, t)} / ${latency(overall.p95Ms, t)}` }),
-              valid(overall.since) && h(Kv, { label: t('windowSince'), value: time(overall.since, locale, t) }),
-              overall.lastFailure && h(Kv, { label: t('lastError'), value: t('lastErrorValue', { code: failureText(overall.lastFailure), time: time(overall.lastFailure.at, locale, t) }) })),
+          return h(Section, { title: t('modelHealth'), className: 'dshr-health' },
+            h('div', { className: 'dshr-lead', title: t('healthFormula') },
+              h('strong', { className: 'dshr-big dshr-mono', 'data-tone': fresh && valid(value) ? 'known' : 'unknown' }, percent(value, t)),
+              h(Bar, { value, label: t('modelHealth'), fresh: fresh && valid(value), tone: healthTone, color: healthColor })),
             models.length ? h('div', { className: 'dshr-scroll dshr-models', tabIndex: 0, role: 'region', 'aria-label': t('perModel') }, h('table', { className: 'dshr-table' },
-              h('caption', { className: 'dshr-model-note' }, t('modelTableNote', { size })),
-              h('colgroup', null, h('col', null), h('col', { className: 'dshr-c-health' }), h('col', { className: 'dshr-c-count' }), h('col', { className: 'dshr-c-count' }), h('col', { className: 'dshr-c-lat' }), h('col', { className: 'dshr-c-err' })),
-              h('thead', null, h('tr', null, ['modelCol', 'healthCol', 'rpm', 'errorsCol', 'p95', 'lastError'].map((key, index) => h('th', {
+              h('colgroup', null, h('col', { className: 'dshr-c-model' }),
+                Array.from({ length: 6 }, (_, index) => h('col', { key: index, className: 'dshr-c-metric' }))),
+              h('thead', null, h('tr', null, ['modelCol', 'healthCol', 'modelRpm', 'meanLatency', 'p50Latency', 'p95', 'lastError'].map((key, index) => h('th', {
                 key, scope: 'col', className: index ? 'dshr-num' : '',
-                title: key === 'rpm' ? t('rpmTitle') : key === 'errorsCol' ? t('modelErrorsTitle', { size })
+                title: key === 'healthCol' ? t('modelHealthMinuteTitle') : key === 'modelRpm' ? t('rpmTitle') : key === 'meanLatency' ? t('modelMeanTitle', { size })
+                  : key === 'p50Latency' ? t('modelP50Title', { size })
                   : key === 'p95' ? t('modelP95Title', { size }) : key !== 'modelCol' ? t('modelWindowTitle', { size }) : undefined,
               }, t(key))))),
               h('tbody', null, models.map((item) => h('tr', { key: modelRowKey(item) },
-                h('td', { className: 'dshr-mono', title: [`${item.provider}/${item.model}`, (Array.isArray(item.purposes) ? item.purposes : []).filter((purpose) => typeof purpose === 'string').map((purpose) => purposeLabel(purpose, t)).join(' · ')].filter(Boolean).join('\n') },
-                  h('span', { className: 'dshr-muted' }, `${item.provider}/`), item.model),
+                h('td', { className: 'dshr-mono', title: `${item.provider}/${item.model}` },
+                  h('span', { className: 'dshr-model-name' }, item.model),
+                  h('span', { className: 'dshr-model-provider' }, item.provider)),
                 healthCell(item),
                 h('td', { className: 'dshr-num dshr-mono', title: t('rpmTitle') }, requestCount(item.rpm, t)),
-                h('td', { className: 'dshr-num dshr-mono' }, item.failure ?? 0),
+                h('td', { className: 'dshr-num dshr-mono', title: meanLatencyTitle(item, size, t) }, latency(item.meanMs, t)),
+                h('td', { className: 'dshr-num dshr-mono' }, latency(item.p50Ms, t)),
                 h('td', { className: 'dshr-num dshr-mono' }, latency(item.p95Ms, t)),
                 h('td', { className: 'dshr-num dshr-mono dshr-muted', title: item.lastFailure ? t('lastErrorValue', { code: failureText(item.lastFailure), time: time(item.lastFailure.at, locale, t) }) : undefined }, failureText(item.lastFailure) ?? t('unavailable')))))))
-              : (state.detailPending || attempted) && h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noModels')),
-            h('p', { id: sampleId, className: 'dshr-model-note', hidden: !sampleModel },
-              sampleModel ? `${sampleModel.provider}/${sampleModel.model} · ${sampleText(sampleModel)}` : ''),
-            showPurposes && h('div', { className: 'dshr-kvs' }, h('span', { className: 'dshr-muted' }, t('byPurpose')),
-              purposes.map((item) => h(Kv, { key: item.purpose, label: purposeLabel(item.purpose, t), value: t('purposeValue', { health: percent(item.healthPercent, t), count: item.attempts ?? 0 }) }))),
-            timeline.length > 0 && h(Timeline, { timeline, fresh, bucketMs: healthData.bucketMs }),
-            h('p', { className: 'dshr-foot' }, t('healthNote', { size, time: time(healthData.trackingSince, locale, t) })));
+              : (state.detailPending || (overall.attempts ?? 0) > 0) && h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noModels')),
+            timeline.length > 0 && h(Timeline, { timeline, fresh, bucketMs: healthData.bucketMs }));
         }
         function Capacities({ state, locale }) {
           const capacities = list(state.data?.capacities);
-          const sampled = capacities.map((item) => item.sampledAt).filter(valid);
-          const aside = [t('every', { seconds: capacityInterval(state.data) / 1000 }), sampled.length ? time(Math.max(...sampled), locale, t) : null].filter(Boolean).join(' · ');
-          return h(Section, { title: t('capacities'), aside },
+          return h(Section, { title: t('capacities') },
             capacities.length ? capacities.map((item) => {
               const label = capacityLabel(item, t);
               const usage = ratio(item.usedBytes, item.totalBytes);
               // Keep the last complete values visible while a refresh is loading or has failed.
               const { hasCapacity, fresh, statusKey } = capacityView(state, item);
-              const statusText = statusKey ? t(statusKey) : null;
+              const statusText = capacityProblem(item, statusKey, t);
               const details = [
                 hasCapacity && t('capacityUsed', { used: bytes(item.usedBytes, t), total: bytes(item.totalBytes, t), free: bytes(item.availableBytes, t) }),
-                statusText, item.status === 'error' && item.error,
+                statusText,
                 !fresh && valid(item.sampledAt) && t('sampled', { time: time(item.sampledAt, locale, t) }),
               ].filter(Boolean).join(' · ');
               // Fixed areas (name | percent / bar / details) so no text can squeeze the name column.
@@ -1121,9 +1211,8 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dshr-cap-name', title: item.fsType }, h('b', null, label), label !== item.path && h('span', { className: 'dshr-muted dshr-mono' }, item.path)),
                 h('span', { className: 'dshr-mono dshr-cap-pct' }, hasCapacity ? percent(usage, t) : t('unavailable')),
                 h(Bar, { value: hasCapacity ? usage : null, label, fresh }),
-                h('div', { className: 'dshr-cap-values dshr-mono' }, details || t('unavailable')));
-            }) : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noCapacities')),
-            capacities.some((item) => item.scope === 'mount') && h('p', { className: 'dshr-foot', title: t('mountScopeTitle') }, t('mountScope')));
+                h('div', { className: 'dshr-cap-values dshr-mono', title: item.error ? t('capacityLast', { code: item.error }) : undefined }, details || t('unavailable')));
+            }) : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noCapacities')));
         }
         function Processes({ state, locale }) {
           const processes = state.data?.processes;
@@ -1139,7 +1228,7 @@ window.__ModuleLoader__.load({
           return h(Section, { title: t('processes'), className: 'dshr-procs', aside },
             showTable ? h('div', { className: 'dshr-scroll', tabIndex: 0, role: 'region', 'aria-label': t('processes') }, h('table', { className: 'dshr-table' },
               h('colgroup', null, h('col', { className: 'dshr-c-pid' }), h('col', { className: 'dshr-c-user' }), h('col', null), h('col', { className: 'dshr-c-cpu' }), h('col', { className: 'dshr-c-mem' })),
-              h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pid')), h('th', { scope: 'col' }, t('user')), h('th', { scope: 'col' }, t('name')), sortHeader('cpu', 'cpu'), sortHeader('memory', 'rss'))),
+              h('thead', null, h('tr', null, h('th', { scope: 'col' }, t('pid')), h('th', { scope: 'col' }, t('user')), h('th', { scope: 'col' }, t('name')), sortHeader('cpu', 'processCpuColumn'), sortHeader('memory', 'rss'))),
               h('tbody', null,
                 // An expanded process that fell out of the top list stays visible at the top.
                 pinnedPid !== null
@@ -1156,8 +1245,7 @@ window.__ModuleLoader__.load({
                     h('td', { className: 'dshr-num dshr-mono' }, bytes(item.rssBytes, t))),
                   open && h(ProcessDetail, { key: `detail-${item.pid}`, state, locale })];
                 }))))
-              : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noProcesses')),
-            h('p', { className: 'dshr-foot' }, t('processCpuNote')));
+              : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noProcesses')));
         }
         // Detail row under an expanded process. Rides on the regular poll, so it refreshes
         // every interval while open. Read-only: no signal or kill actions.
@@ -1274,9 +1362,12 @@ window.__ModuleLoader__.load({
           }, [state.open]);
           const data = state.data;
           const host = data?.host;
+          const resources = resourcesAvailable(data);
+          const capabilityNote = resourceNote(data, t);
+          const errors = collectionErrors(data);
           const status = health(state);
           const notice = errorText(state.error, t) || ({ loading: t('statusLoading'), stale: t('statusStale'), paused: t('statusPaused'), partial: t('statusPartial') }[status] ?? '');
-          const hostText = host ? t('hostSummary', { hostname: host.hostname, cores: t('cores', { count: valid(host.cpuCount) ? host.cpuCount : t('unavailable') }), uptime: duration(host.uptimeSeconds, t) }) : t('hostUnknown');
+          const hostText = host?.hostname ? t('hostLabel', { hostname: host.hostname }) : t('hostUnknown');
           const outside = (event) => {
             if (event.target !== event.currentTarget) return false;
             const bounds = event.currentTarget.getBoundingClientRect();
@@ -1291,21 +1382,24 @@ window.__ModuleLoader__.load({
             },
             h('header', { className: 'dshr-head' },
               h('h1', { id: titleId }, t('title')),
-              h('p', { className: 'dshr-host', id: descriptionId }, hostText),
+              h('p', { className: 'dshr-host', id: descriptionId, title: host ? [host.platform, t('uptime', { duration: duration(host.uptimeSeconds, t) })].filter(Boolean).join(' · ') : undefined }, hostText),
               h('span', { className: 'dshr-status' }, h('span', { className: 'dshr-dot', 'data-health': status, 'aria-hidden': true }),
-                h('span', { className: 'dshr-mono' }, [t(status), data ? time(data.sampledAt, locale, t) : null, t('every', { seconds: interval(data) / 1000 })].filter(Boolean).join(' · '))),
+                h('span', null, t(status))),
               state.error && h('button', { type: 'button', onClick: () => store.retry() }, t('retry')),
               h('button', { type: 'button', className: 'dshr-close', ref: closeRef, 'aria-label': t('close'), title: t('close'), onClick: () => store.setOpen(false) }, h('span', { 'aria-hidden': true }, '×'))),
             notice && h('p', { className: 'dshr-banner', 'data-health': status, role: 'status' }, state.data && state.error ? `${t('statusStale')} · ${notice}` : notice),
-            state.open && h('div', { className: 'dshr-body', ref: bodyRef, style: { '--dshr-split-x': `${splitX}%` } },
-              h('div', { className: 'dshr-col', tabIndex: 0, role: 'region', 'aria-label': t('overview') }, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state }), h(ModelHealth, { state, locale })),
-              h(Splitter, { orientation: 'vertical', value: splitX, onChange: resizeX, min: 30, max: 75, fallback: LAYOUT_DEFAULT.x, containerRef: bodyRef, label: t('splitColumns') }),
-              h('div', { className: 'dshr-col dshr-side', ref: sideRef, style: { '--dshr-split-y': `${splitY}%` } },
+            !resources && capabilityNote && h('p', { className: 'dshr-resource-note', role: 'status' }, capabilityNote),
+            state.open && h('div', { className: 'dshr-body', ref: bodyRef, 'data-resources': resources, style: { '--dshr-split-x': `${splitX}%` } },
+              h('div', { className: 'dshr-col', tabIndex: 0, role: 'region', 'aria-label': t('overview') },
+                resources && h(React.Fragment, null, h(Cpu, { state }), h(Memory, { state }), h(Disk, { state }), h(Network, { state })),
+                h(ModelHealth, { state, locale })),
+              resources && h(Splitter, { orientation: 'vertical', value: splitX, onChange: resizeX, min: 30, max: 75, fallback: LAYOUT_DEFAULT.x, containerRef: bodyRef, label: t('splitColumns') }),
+              resources && h('div', { className: 'dshr-col dshr-side', ref: sideRef, style: { '--dshr-split-y': `${splitY}%` } },
                 h('div', { className: 'dshr-pane', tabIndex: 0, role: 'region', 'aria-label': t('capacities') }, h(Capacities, { state, locale })),
                 h(Splitter, { orientation: 'horizontal', value: splitY, onChange: resizeY, min: 12, max: 80, fallback: LAYOUT_DEFAULT.y, containerRef: sideRef, label: t('splitRows') }),
                 h('div', { className: 'dshr-pane dshr-pane-procs' }, h(Processes, { state, locale })))),
-            state.open && list(data?.errors).length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: data.errors.length })),
-              h('ul', null, data.errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`))))));
+            state.open && errors.length > 0 && h('details', { className: 'dshr-notes' }, h('summary', null, t('notes', { count: errors.length })),
+              h('ul', null, errors.map((error, index) => h('li', { key: index }, `${Object.hasOwn(dictionaries.en, error.section) ? t(error.section) : error.section}: ${error.message}`))))));
         }
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'resource-monitor-strip', order: -10,

@@ -2,18 +2,20 @@
 //
 // One `llm/stream` dispatch is one provider attempt: DSH's retry policy re-runs a
 // failed step through the waterfall again, so a request that hits 429 five times and
-// then succeeds counts as 1 success out of 6 attempts. That is intended: the number
-// describes how reliably the provider answers, not how often the user saw a failure.
+// then succeeds counts as 1 success out of 6 attempts. Health is success divided by
+// success plus all errors (provider faults, configuration problems and refusals).
+// Cancellations and in-flight requests are excluded from the denominator.
 //
-// The rating is a sliding window over the most recent N finished attempts (default 100),
-// so it shows as soon as the first request finishes and never goes blank during a pause.
+// Recent health rates attempts finished in the last minute, and is null when that
+// window has no scored outcomes. The last-N count/latency statistics (default 100)
+// remain available independently and do not expire during a pause.
 //
 // Cost model: the wrapper delegates to the provider iterator (no extra async
 // generator, ~0.07 µs per chunk), inspects only `chunk.type === 'finish'`, and keeps
 // nothing from the request or the stream. Each scope (chat, every model, every
-// purpose) keeps a fixed-size ring of small outcome records, and one shared ring of
-// one-minute buckets feeds the hourly chart; percentages are computed only when a
-// snapshot is read.
+// purpose) keeps a fixed-size ring of small outcome records. Shared bounded send
+// and finish queues feed the recent windows; one shared ring of one-minute buckets
+// feeds the hourly chart. Percentages are computed only when a snapshot is read.
 
 import { createHash } from 'node:crypto';
 
@@ -23,9 +25,9 @@ const PROVIDER_CODES = new Set([
   'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', 'STREAM_CLOSED',
   'EMPTY_RESPONSE', 'MALFORMED_RESPONSE', 'INVALID_RESPONSE',
 ]);
-// The provider answered correctly but declined the work (policy or balance): shown, not scored.
+// Policy and balance refusals are errors, kept separate for raw metadata and history.
 const REFUSED_CODES = new Set(['CONTENT_REFUSED', 'QUOTA', 'ACCOUNT_QUOTA']);
-// Local configuration or request problems: the provider is not at fault, so not scored.
+// Configuration and request errors also lower health while retaining their category.
 const CONFIG_CODES = new Set([
   'AUTH', 'MISSING_CREDENTIAL', 'ACCOUNT_SIGN_IN_REQUIRED', 'ACCOUNT_TOKEN_INVALID',
   'CLIENT_UPGRADE_REQUIRED', 'CONTEXT_WINDOW_EXCEEDED', 'IMAGE_OFFLOAD_REQUIRED',
@@ -57,8 +59,9 @@ const httpStatus = (failure) => {
 };
 
 /**
- * Classify one terminal finish reason.
- * @returns 'success' | 'failure' (scored) | 'config' | 'refused' | 'aborted' (counted, not scored)
+ * Classify one terminal finish reason. All error categories lower health; only
+ * cancellations are counted without being scored. Keep categories disjoint.
+ * @returns 'success' | 'failure' | 'config' | 'refused' | 'aborted'
  */
 export function classifyFinish(reason) {
   if (!reason || typeof reason !== 'object') return 'failure';
@@ -75,8 +78,8 @@ export function classifyFinish(reason) {
   const status = httpStatus(failure);
   if (status !== undefined && (RETRYABLE_STATUS.has(status) || status >= 500)) return 'failure';
   if (status !== undefined && status >= 400) return 'config';
-  // UNKNOWN, PI_AI_ERROR and codes added by newer releases: an unexplained error is
-  // more likely a provider fault than a local one, so it is scored rather than hidden.
+  // UNKNOWN, PI_AI_ERROR and codes added by newer releases remain in the generic
+  // failure category; an unrecognized error must still lower health.
   return 'failure';
 }
 
@@ -158,10 +161,9 @@ export function createLlmHealth(options = {}) {
   const now = options.now ?? Date.now;
   const windowSize = Math.max(1, Math.floor(options.windowSize ?? 100));
   const minAttempts = Math.max(1, options.minAttempts ?? 1);
-  // Below this many scored attempts the number is shown but not coloured: with retries
-  // counted separately, one 429 followed by a successful retry would otherwise read 50 %.
+  // Legacy count-window API metadata; recent health has neither a sample gate nor
+  // a separate staleness threshold, and is null exactly when no scored finish remains.
   const reliableAfter = Math.max(minAttempts, options.reliableAfter ?? 10);
-  // A count window never ages, so the client greys a rating out after this much idle time.
   const staleAfterMs = options.staleAfterMs ?? 30 * 60_000;
   // p95 of a handful of samples is just the maximum; withhold it until it means something.
   const p95After = options.p95After ?? 20;
@@ -172,8 +174,8 @@ export function createLlmHealth(options = {}) {
   // The headline rating covers conversation turns only; background calls (titles,
   // compaction, auto review) are cheap retries of their own and are reported per purpose.
   const primaryPurpose = options.primaryPurpose ?? 'chat';
-  // The header box reads a short time window over every purpose: requests sent per minute
-  // and the success rate of attempts that finished in that window.
+  // Shared short time windows: global RPM/finishes include every purpose; recent
+  // headline health includes only primaryPurpose, and each model includes all purposes.
   const recentMs = options.recentMs ?? 60_000;
   const recentCap = options.recentCap ?? 10_000;
   const startedAt = now();
@@ -183,16 +185,36 @@ export function createLlmHealth(options = {}) {
   const models = new Map();
   const purposes = new Map();
   const buckets = new Array(bucketCount);
-  // Oldest → newest; pruned on every push and read, and capped so a runaway loop stays bounded.
+  // Timestamp order, oldest → newest; pruned on every push/read and capped globally.
   let sent = [];
   let finished = [];
   let disposed = false;
 
   function prune(items, at) {
     let drop = 0;
-    while (drop < items.length && at - items[drop].at >= recentMs) drop += 1;
+    while (drop < items.length && items[drop].at <= at - recentMs) drop += 1;
     if (items.length - drop > recentCap) drop = items.length - recentCap;
     if (drop) items.splice(0, drop);
+  }
+
+  function pushRecent(items, item, at) {
+    // Count/latency rings keep their existing semantics even for unusable clocks;
+    // a rolling time window can only include finite numeric timestamps.
+    if (!Number.isFinite(item.at)) return;
+    if (!items.length || items[items.length - 1].at <= item.at) items.push(item);
+    else {
+      // Normally finishes append. A late record or clock rollback must not hide an
+      // expired entry behind a newer one; only the out-of-order path needs insertion.
+      let low = 0;
+      let high = items.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1;
+        if (items[middle].at <= item.at) low = middle + 1;
+        else high = middle;
+      }
+      items.splice(low, 0, item);
+    }
+    prune(items, at);
   }
 
   function scope(map, key, limit, create) {
@@ -234,20 +256,22 @@ export function createLlmHealth(options = {}) {
     if (disposed || reason === null) return;
     const kind = classifyFinish(reason);
     const item = { at: finishedAt, kind };
-    if (kind === 'success' && Number.isFinite(meta.startedAt)) item.ms = Math.max(0, finishedAt - meta.startedAt);
-    else if (kind !== 'success' && kind !== 'aborted') {
+    if (kind === 'success' && Number.isFinite(meta.startedAt) && Number.isFinite(finishedAt)) {
+      const ms = finishedAt - meta.startedAt;
+      if (Number.isFinite(ms) && ms >= 0) item.ms = ms;
+    } else if (kind !== 'success' && kind !== 'aborted') {
       item.code = safeCode(reason?.failure?.code);
       const status = httpStatus(reason?.failure);
       if (status !== undefined) item.status = status;
     }
     if (meta.purpose === primaryPurpose) primary.push(item);
-    touchModel(meta, finishedAt).ring.push(item);
+    const model = touchModel(meta, finishedAt);
+    model.ring.push(item);
     const purpose = scope(purposes, meta.purpose, maxPurposes, () => ({ purpose: meta.purpose }));
     purpose.ring.push(item);
     purpose.activeAt = finishedAt;
     bucketAt(finishedAt)[kind] += 1;
-    finished.push({ at: finishedAt, kind });
-    prune(finished, finishedAt);
+    pushRecent(finished, { at: finishedAt, kind, key: model.key, purpose: safeLabel(meta.purpose, 'chat') }, now());
   }
 
   /** `llm/stream` waterfall listener: observe and pass through, never own the decision. */
@@ -265,8 +289,7 @@ export function createLlmHealth(options = {}) {
           startedAt: now(),
         };
         const model = touchModel(meta, meta.startedAt);
-        sent.push({ at: meta.startedAt, key: model.key });
-        prune(sent, meta.startedAt);
+        pushRecent(sent, { at: meta.startedAt, key: model.key }, meta.startedAt);
       } catch { meta = null; }
     }
     const source = next();
@@ -280,16 +303,23 @@ export function createLlmHealth(options = {}) {
     let lastFailure = null;
     for (const item of items) {
       counts[item.kind] += 1;
-      if (item.ms !== undefined) latencies.push(item.ms);
+      if (item.kind === 'success' && Number.isFinite(item.ms) && item.ms >= 0) latencies.push(item.ms);
       if (item.code !== undefined) lastFailure = { at: item.at, kind: item.kind, code: item.code, ...(item.status === undefined ? {} : { status: item.status }) };
     }
     latencies.sort((a, b) => a - b);
-    const scored = counts.success + counts.failure;
+    // Sorted non-negative finite samples keep each incremental step bounded by the
+    // current sample, even when adding the raw latencies would overflow.
+    let meanMs = null;
+    for (let i = 0; i < latencies.length; i += 1) {
+      meanMs = i === 0 ? latencies[i] : meanMs + (latencies[i] - meanMs) / (i + 1);
+    }
+    const scored = counts.success + counts.failure + counts.config + counts.refused;
     return {
       ...counts,
       attempts: items.length,
       scored,
       healthPercent: scored >= minAttempts ? counts.success / scored * 100 : null,
+      meanMs,
       p50Ms: percentile(latencies, 0.5),
       p95Ms: latencies.length >= p95After ? percentile(latencies, 0.95) : null,
       lastFailure,
@@ -298,9 +328,20 @@ export function createLlmHealth(options = {}) {
     };
   }
 
+  function summarizeRecent(counts) {
+    const scored = counts.success + counts.failure + counts.config + counts.refused;
+    return {
+      windowMs: recentMs,
+      finished: KINDS.reduce((total, kind) => total + counts[kind], 0),
+      ...counts,
+      scored,
+      healthPercent: scored > 0 ? counts.success / scored * 100 : null,
+    };
+  }
+
   /**
-   * Summarize the current windows. `overall` covers the last N chat attempts; detail adds
-   * the last N attempts of every model and every purpose, plus the hourly timeline.
+   * Keep last-N counts/latencies and add rolling recent health to overall/model rows.
+   * The top-level recent window remains all-purpose, including dispatched requests.
    */
   function snapshot({ detail = false } = {}) {
     const at = now();
@@ -310,21 +351,39 @@ export function createLlmHealth(options = {}) {
     prune(sent, at);
     prune(finished, at);
     const counts = emptyCounts();
-    for (const item of finished) counts[item.kind] += 1;
-    const scored = counts.success + counts.failure;
-    // Every purpose, last `recentMs`: requests = attempts dispatched, health = success ÷ scored finishes.
-    const recent = { windowMs: recentMs, requests: sent.length, finished: finished.length, ...counts, scored, healthPercent: scored > 0 ? counts.success / scored * 100 : null };
+    const primaryCounts = emptyCounts();
+    const countsByModel = detail ? new Map() : null;
+    // Scan the shared finish queue once, not once per model. Future timestamps can
+    // be retained across clock rollback but are excluded from (at - recentMs, at].
+    for (const item of finished) {
+      if (item.at > at) break;
+      counts[item.kind] += 1;
+      if (item.purpose === primaryPurpose) primaryCounts[item.kind] += 1;
+      if (detail && models.has(item.key)) {
+        let modelCounts = countsByModel.get(item.key);
+        if (!modelCounts) countsByModel.set(item.key, modelCounts = emptyCounts());
+        modelCounts[item.kind] += 1;
+      }
+    }
+    overall.recent = summarizeRecent(primaryCounts);
+    let requests = 0;
+    const rpmByModel = detail ? new Map() : null;
+    for (const item of sent) {
+      if (item.at > at) break;
+      requests += 1;
+      if (detail && models.has(item.key)) rpmByModel.set(item.key, (rpmByModel.get(item.key) ?? 0) + 1);
+    }
+    // Every purpose: requests = dispatched attempts, health = success ÷ scored finishes.
+    const recent = { windowMs: recentMs, requests, ...summarizeRecent(counts) };
     const result = { windowSize, minAttempts, reliableAfter, staleAfterMs, trackingSince: startedAt, primaryPurpose, overall, recent };
     if (!detail) return result;
-    // Reuse the shared bounded send window: outcome rings must not cap RPM at windowSize.
-    const rpmByModel = new Map();
-    for (const { key } of sent) rpmByModel.set(key, (rpmByModel.get(key) ?? 0) + 1);
     const byRecent = (a, b) => b.activeAt - a.activeAt;
     result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => {
       const summary = summarize(model.ring.values());
       return {
         id: model.key, provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
         ...summary, idleMs: summary.lastAt === null ? null : Math.max(0, at - summary.lastAt),
+        recent: summarizeRecent(countsByModel.get(model.key) ?? emptyCounts()),
       };
     });
     result.purposes = [...purposes.values()].sort(byRecent).map(purpose => {

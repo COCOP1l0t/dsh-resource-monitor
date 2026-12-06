@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Linux resource monitor",
-    "description": "Live CPU, memory and local disk I/O in the composer, with a detailed host dashboard for per-core load, network traffic, storage capacity and top processes. Read-only; pauses polling while hidden."
+    "title": "Resource monitor",
+    "description": "Header CPU, memory, model RPM and health with a detailed Linux resource panel. Configurable device selection and alert thresholds. Resources reflect system-visible data, not container quotas. Unsupported systems retain model monitoring only; unreadable resources are marked unavailable. Read-only; pauses polling while hidden."
   }
 }

@@ -19,14 +19,14 @@ export function capacityFromStatfs(stat) {
 
 // All target-path I/O, including symlink traversal, stays in this killable child.
 export async function sampleCapacity(path, expected, fs = { readFile, realpath, statfs }) {
-  if (typeof path !== 'string' || !path.startsWith('/') || path.includes('\0') || path.split('/').includes('..')) {
+  if (typeof path !== 'string' || !path.startsWith('/') || path.length > 4096 || path.includes('\0') || path.split('/').includes('..')) {
     throw Object.assign(new Error('Invalid capacity target'), { code: 'INVALID_TARGET' });
   }
   const resolved = await fs.realpath(path);
   async function verify() {
     if (!expected) return;
     const text = await fs.readFile('/proc/self/mountinfo', 'utf8');
-    // A disappeared Ceph mount must never silently statfs its local parent.
+    // A disappeared target mount must never silently statfs its parent.
     assertMountIdentity(text, path, expected);
     try { assertMountIdentity(text, resolved, expected); }
     catch { throw Object.assign(new Error('Symlink resolves outside the expected mount'), { code: 'CROSS_MOUNT_SYMLINK' }); }

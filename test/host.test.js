@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createResourceSource } from '../host/resource-source.js';
+import { createLlmHealth } from '../host/llm-health.js';
 import { Config, createSnapshotRoute, SNAPSHOT_PATH, apply, inject } from '../index.js';
 
 const request = (query = '', options) => new Request(`http://localhost${SNAPSHOT_PATH}${query}`, options);
@@ -18,6 +20,10 @@ test('configuration supplies bounded defaults and optional mount overrides', () 
   assert.throws(() => Config({ processLimit: 100 }));
   assert.throws(() => Config({ capacityTargets: [{ path: 'relative' }] }));
   assert.equal(Config({ capacityTargets: [{ path: '/example', label: 'Disk' }] }).capacityTargets[0].label, 'Disk');
+  for (const path of ['/a/../b', '/../b', '/..', '/a/..', '/line\nbreak/../escape', '/a\u0000b', '/' + 'a'.repeat(4096)]) {
+    assert.throws(() => Config({ capacityTargets: [{ path }] }));
+  }
+  assert.throws(() => Config({ capacityTargets: Array(65).fill({ path: '/' }) }));
 });
 
 test('snapshot route only accepts fixed read-only query options', async () => {
@@ -59,7 +65,7 @@ test('Host uses owner-authenticated Connection route and disposes collector', as
     inject(names) { assert.deepEqual(names, ['cordisInspect']); },
     on(name, listener, options) { listeners.push({ name, listener, options }); },
   };
-  apply(ctx, {});
+  apply(ctx, { alertThresholds: { extra: { ignored: 'must-not-be-exported' } } });
   // One passive, global model-health observer that passes the stream through.
   assert.deepEqual(listeners.map(({ name, options }) => ({ name, options })), [{ name: 'llm/stream', options: { global: true } }]);
   assert.equal(routes.length, 1);
@@ -70,6 +76,8 @@ test('Host uses owner-authenticated Connection route and disposes collector', as
   assert.equal(response.status, 200);
   const data = await response.json();
   assert.equal(data.schemaVersion, 1);
+  assert.deepEqual(Object.keys(data.settings.alertThresholds).sort(), ['cpu', 'health', 'memory', 'rpm']);
+  assert.doesNotMatch(JSON.stringify(data.settings), /must-not-be-exported/);
   assert.ok(data.host.cpuCount > 0);
   assert.equal(data.llmHealth.overall.attempts, 0);
   assert.equal(data.llmHealth.overall.healthPercent, null);
@@ -95,4 +103,73 @@ test('model health failure never hides host data, and old hosts report null', as
   await route.fetch(request('?detail=1'));
   await route.fetch(request());
   assert.deepEqual(detail, [true, false]);
+});
+
+
+test('portable device selection and alert settings validate bounded exact values', () => {
+  const config = Config({});
+  for (const key of ['diskDevices', 'diskExcludeDevices', 'networkInterfaces', 'networkExcludeInterfaces', 'capacityFsTypes', 'capacityExcludeFsTypes']) {
+    assert.deepEqual(config[key], []);
+    assert.throws(() => Config({ [key]: Array(65).fill('name') }));
+    for (const bad of ['', 'with space', '../path', 'a'.repeat(129)]) assert.throws(() => Config({ [key]: [bad] }));
+  }
+  assert.deepEqual(config.alertThresholds, { cpu: [50, 70, 85], memory: [50, 70, 85], rpm: [30, 60, 90], health: [90, 80, 75] });
+  assert.equal(config.alertPulse, true);
+  const custom = Config({ diskDevices: ['dm-0'], networkInterfaces: ['wg0'], capacityFsTypes: ['zfs', 'fuse.sshfs'],
+    alertThresholds: { rpm: [100, 200, 1000] }, alertPulse: false });
+  assert.deepEqual(custom.alertThresholds.rpm, [100, 200, 1000]);
+  assert.deepEqual(custom.alertThresholds.cpu, config.alertThresholds.cpu);
+  assert.equal(custom.alertPulse, false);
+  for (const bad of [[1, , 3], Array(3), [1, 2], [1, 2, 3, 4], [50, 40, 85], [1, 1, 2], [0, 1, Infinity], [-1, 2, 3], [1, 2, NaN]]) {
+    assert.throws(() => Config({ alertThresholds: { cpu: bad } }));
+  }
+  assert.throws(() => Config({ alertThresholds: { memory: [50, 90, 101] } }));
+  assert.throws(() => Config({ alertThresholds: { rpm: [50, 90, 1_000_001] } }));
+  assert.throws(() => Config({ alertThresholds: { health: [75, 80, 90] } }));
+  assert.throws(() => Config({ alertPulse: 'false' }));
+});
+
+test('non-Linux resources degrade to unknown while model health and owner route remain usable', async () => {
+  for (const platform of ['win32', 'darwin']) {
+    const resource = createResourceSource({}, { platform, now: () => 1000, hostname: () => 'fixture',
+      createLinuxCollector: () => assert.fail('unsupported Hosts must not access Linux procfs or spawn workers') });
+    const health = createLlmHealth({ now: () => 1000 });
+    const route = createSnapshotRoute(resource, {}, health);
+    const stream = health.listener({ provider: 'p', model: 'm' }, () => (async function* () { yield { type: 'finish', reason: { kind: 'stop' } }; })());
+    for await (const chunk of stream) assert.equal(chunk.type, 'finish');
+    const response = await route.fetch(request('?detail=1'));
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.host.platform, platform);
+    assert.equal(data.capabilities.resources, 'unsupported');
+    assert.equal(data.cpu.percent, null); assert.equal(data.memory.totalBytes, null);
+    assert.deepEqual(data.capacities, []);
+    assert.equal(data.llmHealth.models[0].rpm, 1);
+    assert.equal(data.llmHealth.overall.healthPercent, 100);
+    await resource.dispose();
+    assert.equal((await route.fetch(request())).status, 503);
+  }
+});
+
+test('Linux resource source preserves section errors and recovers after whole-source failure', async () => {
+  let fail = true, disposed = false;
+  const resource = createResourceSource({}, { platform: 'linux', now: () => 1000, hostname: () => 'fixture',
+    createLinuxCollector: () => ({
+      snapshot: async () => { if (fail) throw new Error('private path'); return { schemaVersion: 1, sampledAt: 1000, errors: [{ section: 'cpu', message: 'EACCES' }] }; },
+      dispose: async () => { disposed = true; },
+    }),
+  });
+  const data = await resource.snapshot({ detail: true });
+  assert.equal(data.capabilities.resources, 'unavailable');
+  assert.doesNotMatch(JSON.stringify(data), /private path/);
+  const health = createLlmHealth({ now: () => 1000 });
+  health.record({ provider: 'p', model: 'm', purpose: 'chat' }, { kind: 'stop' });
+  const route = createSnapshotRoute(resource, {}, health);
+  assert.equal((await (await route.fetch(request())).json()).llmHealth.overall.success, 1);
+  fail = false;
+  const recovered = await resource.snapshot();
+  assert.equal(recovered.capabilities.resources, 'supported');
+  assert.equal(recovered.errors[0].section, 'cpu');
+  await resource.dispose(); assert.equal(disposed, true);
+  await assert.rejects(resource.snapshot(), /stopped/);
 });

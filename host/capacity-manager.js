@@ -45,8 +45,8 @@ export function createCapacityManager(options = {}) {
       const target = incoming.get(path);
       const mount = target?.[CAPACITY_MOUNT];
       const anchor = entry.anchorMount;
-      // Keep the first known semantic identity forever. A lost Ceph target
-      // cannot be re-anchored to the local filesystem underneath it.
+      // Keep the first known semantic identity forever. A lost target mount
+      // cannot be re-anchored to the filesystem underneath it.
       const blocked = !target || (anchor && (!mount || mount.path !== anchor.path)) ? 'UNMOUNTED' :
         anchor && ['path', 'fsType', 'source', 'root'].some(key => mount[key] !== anchor[key]) ? 'MOUNT_CHANGED' : null;
       const changed = ['id', 'device', 'root', 'fsType', 'path', 'source'].some(key => mount?.[key] !== entry.expectedMount?.[key]);
@@ -119,7 +119,11 @@ export function createCapacityManager(options = {}) {
       child = fork(workerUrl, [path, JSON.stringify(entry.expectedMount ?? null)], {
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         // Do not inherit --test/--inspect/--input-type, or NODE_OPTIONS preloads.
-        execArgv: [], env: {}, serialization: 'json', windowsHide: true,
+        // Electron uses the same executable for its Node child mode. Keep the
+        // environment otherwise empty so no user preloads reach the worker.
+        execPath: process.execPath, execArgv: [],
+        env: process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {},
+        serialization: 'json', windowsHide: true,
       });
     } catch (error) {
       entry.value = { ...entry.value, status: 'error', error: errorCode(error) };

@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { createResourceSource } from '../host/resource-source.js';
+import { createLlmHealth } from '../host/llm-health.js';
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8');
 let definition;
@@ -13,7 +15,8 @@ const context = vm.createContext({
 new vm.Script(source, { filename: 'client.js' }).runInContext(context, { timeout: 1000 });
 const plugin = definition.factory(() => { throw new Error('Pure logic must not import React'); });
 const { dictionaries, createStore, createSnapshotProbe, health, ratio, percent, bytes, rate, capacityLabel,
-  sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, appendSample, sparkPath, interval, capacityInterval } = plugin.internals;
+  sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, sparkPath, interval, capacityInterval,
+  resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, llmHealthOf, minuteHealth } = plugin.internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -209,8 +212,8 @@ test('flat English/Chinese dictionaries agree and cover literal translation keys
   assert.match(source, /ctx\.locale\.register\('resource-monitor', 'zh', dictionaries\.zh\)/);
   assert.equal(dictionaries.en.mountScope, 'Capacity source: mount (statfs)');
   assert.equal(dictionaries.zh.mountScope, '容量来源: 挂载 (statfs)');
-  assert.equal(dictionaries.en.diskScope, 'Scope: local block devices');
-  assert.equal(dictionaries.zh.diskScope, '范围: 本地块设备');
+  assert.equal(dictionaries.en.diskScope, 'Default selection: local block devices');
+  assert.equal(dictionaries.zh.diskScope, '默认选择: 本地块设备');
   // Terse key-value copy: no sentence punctuation in any visible string.
   for (const [key, value] of Object.entries(dictionaries.zh)) assert.doesNotMatch(value, /[。；]/, key);
   for (const [key, value] of Object.entries(dictionaries.en)) if (!['history', 'timelineAria', 'expand'].includes(key)) assert.doesNotMatch(value, /\.(\s|$)|;/, key);
@@ -288,6 +291,7 @@ test('host clock offset/reset does not fabricate staleness or reject future samp
   await settle();
   assert.equal(h.store.getSnapshot().data.sampledAt, 500);
   assert.equal(h.store.getSnapshot().history.length, 1);
+  assert.equal(h.store.getSnapshot().cpuHistory.length, 1);
   assert.equal(health(h.store.getSnapshot()), 'live');
   // A responsive server repeating the same cached sample must still become stale.
   for (let i = 0; i < 3; i += 1) {
@@ -510,7 +514,7 @@ test('history spans a minute at 1s, 2s and 250ms cadences without a fixed thirty
   let flood = [];
   for (let at = 0; at < 1000; at += 1) flood = appendSample(flood, snapshot(at));
   assert.equal(flood.length, 241, 'burst traffic still has an explicit hard cap');
-  assert.equal(t('history', { label: 'CPU', count: 61 }), 'CPU: last minute, 61 samples');
+  assert.equal(t('history', { label: 'CPU', minutes: 1, count: 61 }), 'CPU: last 1 min, 61 samples');
   assert.doesNotMatch(dictionaries.zh.history, /30/);
 });
 
@@ -597,9 +601,243 @@ test('copy feedback replaces timers, ignores out-of-order promises and cleans up
   assert.match(source, /return \(\) => \{ feedback.dispose\(\); copyFeedback.current = null; \}/);
 });
 
-test('network captions describe selection rather than every host interface', () => {
-  assert.equal(dictionaries.en.netShort, 'selected interfaces');
-  assert.equal(dictionaries.zh.netShort, '选定接口');
-  assert.match(dictionaries.en.networkScope, /physical\/VM leaf.*excludes loopback, virtual bridges and tunnels/);
-  assert.match(dictionaries.zh.networkScope, /选定物理.*排除回环、虚拟网桥与隧道/);
+test('selection captions distinguish default, configured include and exclude lists without false promises', () => {
+  const zh = (key, params = {}) => dictionaries.zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+  assert.equal(selectionCaption({}, 'network', t).label, 'default interfaces');
+  assert.equal(selectionCaption({ settings: { networkInterfaces: [] } }, 'network', zh).label, '默认接口');
+  assert.match(selectionCaption({}, 'network', t).title, /name-filtered.*topology.*excludes loopback and common bridge\/tunnel names/);
+  assert.match(selectionCaption({}, 'network', zh).title, /名称过滤.*常见网桥\/隧道名称/);
+  assert.equal(selectionCaption({}, 'disks', t).label, 'default devices');
+  assert.equal(selectionCaption({}, 'disks', zh).title, '默认选择: 本地块设备');
+  const data = { settings: { diskDevices: ['dm-0', 'sda', 'dm-0'], diskExcludeDevices: ['sdb'], networkInterfaces: ['lo', 'br0', 'eth0'], networkExcludeInterfaces: ['eth0'] } };
+  const disk = selectionCaption(data, 'disks', t);
+  assert.equal(disk.label, 'configured devices');
+  assert.match(disk.title, /Included: dm-0, sda · Excluded: sdb/);
+  assert.match(disk.title, /dm\/md.*backing devices.*double-count/);
+  const network = selectionCaption(data, 'network', t);
+  assert.equal(network.label, 'configured interfaces');
+  assert.match(network.title, /Included: lo, br0, eth0 · Excluded: eth0/);
+  assert.match(network.title, /layered interfaces.*double-count/);
+  assert.doesNotMatch(network.title, /excludes loopback|Default selection/);
+  assert.match(selectionCaption(data, 'disks', zh).title, /dm\/md.*底层设备.*重复计算/);
+  assert.equal(selectionCaption(data, 'network', zh).label, '配置的接口');
+  for (const section of ['disks', 'network']) {
+    const key = section === 'disks' ? 'diskExcludeDevices' : 'networkExcludeInterfaces';
+    const caption = selectionCaption({ settings: { [key]: ['test0'] } }, section, t);
+    assert.match(caption.label, /configured/);
+    assert.match(caption.title, /Default selection:.*Excluded: test0/);
+  }
+  assert.equal(selectionCaption({ settings: { diskDevices: [' ', null, 1], diskExcludeDevices: 'sda' } }, 'disks', t).label, 'default devices');
+  assert.match(source, /selectionCaption\(state\.data, 'disks', t\)/);
+  assert.match(source, /selectionCaption\(state\.data, 'network', t\)/);
+  assert.equal((source.match(/aside: caption\.configured \? t\('customSelection'\) : null, asideTitle: caption\.title/g) || []).length, 2);
+});
+
+test('resource capability defaults safely for old hosts and has localized platform-specific messages', () => {
+  const zh = (key, params = {}) => dictionaries.zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+  for (const resources of [undefined, null, false, {}, 'unknown', 'supported']) {
+    const data = { capabilities: { resources } };
+    assert.equal(resourceCapability(data), 'supported');
+    assert.equal(resourcesAvailable(data), true);
+    assert.equal(resourceNote(data, t), '');
+  }
+  assert.equal(resourcesAvailable(null), true);
+  assert.equal(resourceNote({ host: { scope: 'system-visible' } }, t), 'Resource scope: DSH-visible system');
+  assert.equal(resourceNote({ host: { scope: 'system-visible' } }, zh), '资源范围: DSH 可见系统');
+  assert.match(dictionaries.en.resourceScopeTitle, /proc and namespaces visible to DSH.*not container quotas or guaranteed physical-host totals/);
+  assert.match(dictionaries.zh.resourceScopeTitle, /DSH 可见的 proc 与命名空间.*非容器配额.*不保证.*物理主机总量/);
+  for (const resources of ['unsupported', 'unavailable']) {
+    const data = { capabilities: { resources }, host: { platform: 'darwin', scope: 'system-visible' } };
+    assert.equal(resourceCapability(data), resources);
+    assert.equal(resourcesAvailable(data), false);
+    assert.match(resourceNote(data, t), new RegExp(`Resource metrics ${resources} \\(darwin\\).*model health independent`));
+    assert.match(resourceNote(data, zh), /资源指标.*darwin.*模型健康度独立统计/);
+    assert.doesNotMatch(resourceNote(data, t), /Resource scope:/);
+  }
+  assert.match(resourceNote({ capabilities: { resources: 'unsupported' } }, t), /\(—\)/);
+});
+
+test('unsupported or unavailable resources remain unknown while valid model health continues polling', async () => {
+  for (const resources of ['unsupported', 'unavailable']) {
+    const h = harness();
+    const llmHealth = { overall: { attempts: 20, scored: 20, healthPercent: 95, idleMs: 0,
+      recent: { windowMs: 60000, finished: 2, scored: 2, healthPercent: 50, success: 1, failure: 1, config: 0, refused: 0, aborted: 0 } }, recent: { requests: 4 }, models: [] };
+    h.store.mountDock();
+    const source = createResourceSource({}, { platform: resources === 'unsupported' ? 'darwin' : 'linux',
+      now: () => h.now, hostname: () => 'fixture',
+      createLinuxCollector: () => ({ snapshot: async () => { throw new Error('fixture collection failed'); }, dispose() {} }),
+    });
+    const hostSnapshot = await source.snapshot({ detail: true });
+    assert.equal(hostSnapshot.errors[0].section, 'resources', 'use the real host capability/error contract');
+    h.requests[0].resolve({ ...hostSnapshot, llmHealth });
+    await settle();
+    const state = h.store.getSnapshot();
+    assert.equal(health(state), resources === 'unsupported' ? 'live' : 'partial',
+      'unsupported is a stable capability; unavailable remains a collection error');
+    assert.equal(health({ ...state, data: { ...state.data, errors: [...state.data.errors, { section: 'cpu', message: 'unexpected error' }] } }), 'partial');
+    assert.equal(health({ ...state, error: { kind: 'network' } }), 'stale');
+    assert.equal(health({ ...state, hidden: true }), 'paused');
+    assert.equal(collectionErrors(state.data).length, resources === 'unsupported' ? 0 : 1);
+    assert.equal(llmHealthOf(state.data).overall.healthPercent, 95);
+    assert.equal(minuteHealth(llmHealthOf(state.data).overall).value, 50);
+    assert.equal(llmHealthOf(state.data).recent.requests, 4);
+    assert.equal(percent(state.data.cpu?.percent, t), '—');
+    assert.equal(rate(state.data.disks?.readBytesPerSecond, t), '—');
+    for (const section of ['cpu', 'memory', 'disks', 'network', 'capacities', 'processes']) assert.equal(sectionFresh(state, section), false);
+    for (const key of ['cpu', 'memory', 'read', 'write', 'receive', 'transmit']) assert.equal(state.history.at(-1)[key], null);
+    const malformed = snapshot(h.now, { capabilities: { resources } });
+    const points = appendSample([], malformed);
+    for (const key of ['cpu', 'memory', 'read', 'write', 'receive', 'transmit']) assert.equal(points[0][key], null, 'explicit capability wins over stray stale fields');
+    await h.tick(2000);
+    assert.equal(h.requests.length, 2, 'continue collecting model health');
+    h.requests[1].resolve(snapshot(h.now, { capabilities: { resources: 'supported' }, llmHealth }));
+    await settle();
+    const recovered = h.store.getSnapshot();
+    assert.equal(sectionFresh(recovered, 'cpu'), true, 'supported resources resume without resetting model health');
+    assert.equal(recovered.history.at(-1).cpu, 12.5);
+    assert.equal(recovered.history[0].cpu, null, 'the unavailable gap never becomes a zero sample');
+    assert.equal(llmHealthOf(recovered.data).overall.healthPercent, 95);
+    await source.dispose();
+    h.store.dispose();
+    await settle();
+  }
+  const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
+  assert.match(dock, /const resourceData = resourcesAvailable\(data\) \? data : null/);
+  assert.match(dock, /const cpuValue = resourceData\?\.cpu\?\.percent/);
+  assert.match(dock, /const memoryValue = ratio\(resourceData\?\.memory\?\.usedBytes, resourceData\?\.memory\?\.totalBytes\)/);
+  assert.match(dock, /const healthData = llmHealthOf\(data\)/);
+  assert.match(dock, /resourceNote\(data, t\)/);
+});
+
+
+test('capacity problems use short causes, retain unknown diagnostic codes and never flag fresh rows', () => {
+  const zh = (key, params = {}) => dictionaries.zh[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
+  assert.equal(capacityProblem({ status: 'ok' }, null, zh), null);
+  for (const [code, word] of [['MOUNT_CHANGED', '挂载已变化'], ['UNMOUNTED', '挂载已不可用'], ['EACCES', '无权限'],
+    ['EPERM', '无权限'], ['ENOENT', '路径不存在'], ['CROSS_MOUNT_SYMLINK', '其他挂载'], ['INVALID_TARGET', '路径无效']]) {
+    assert.ok(capacityProblem({ status: 'error', error: code }, 'capacityError', zh).includes(word), code);
+  }
+  assert.equal(capacityProblem({ status: 'error', error: 'UNKNOWN_FAULT' }, 'capacityError', zh), '容量读取失败（UNKNOWN_FAULT）');
+  assert.equal(capacityProblem({ status: 'error', error: 'constructor' }, 'capacityError', zh), '容量读取失败（constructor）');
+  assert.equal(capacityProblem({ status: 'timeout' }, 'capacityTimeout', t), 'Timed out');
+  assert.equal(capacityProblem({ status: 'loading' }, 'capacityLoading', t), 'Calculating…');
+  assert.equal(capacityProblem({ status: 'ok' }, 'capacityStale', zh), '已过期');
+  assert.equal(zh('capacityUsed', { used: '32 GiB', total: '100 GiB', free: '68 GiB' }), '已用 32 GiB / 100 GiB · 可用 68 GiB');
+  assert.equal(zh('sampled', { time: '22:09:49' }), '上次采样 22:09:49');
+  assert.equal(dictionaries.zh.healthMinute, undefined);
+  assert.equal(dictionaries.zh.modelRpm, 'RPM');
+  assert.equal(dictionaries.zh.meanLatency, '平均');
+  assert.equal(dictionaries.zh.p95, 'p95');
+  assert.equal(dictionaries.zh.processCpuColumn, 'CPU（单核）');
+});
+
+
+test('CPU has an independent ten-minute cache at supported cadences with a hard memory bound', () => {
+  assert.equal(CPU_HISTORY_MS, 600_000);
+  for (const cadence of [1000, 2000, 250, 60_000]) {
+    let cpuHistory = [], shortHistory = [];
+    for (let at = 0; at <= 1_200_000; at += cadence) {
+      const data = snapshot(at, { settings: { sampleIntervalMs: cadence } });
+      cpuHistory = appendCpuSample(cpuHistory, data);
+      shortHistory = appendSample(shortHistory, data);
+    }
+    assert.equal(cpuHistory.length, 600_000 / cadence + 1);
+    assert.equal(cpuHistory.at(-1).at - cpuHistory[0].at, 600_000);
+    assert.deepEqual(Object.keys(cpuHistory[0]).sort(), ['at', 'cpu']);
+    assert.equal(shortHistory.length, 60_000 / cadence + 1);
+    assert.equal(shortHistory.at(-1).at - shortHistory[0].at, 60_000);
+    const duplicate = appendCpuSample(cpuHistory, snapshot(1_200_000, { cpu: { percent: null } }));
+    assert.equal(duplicate.length, cpuHistory.length);
+    assert.equal(duplicate.at(-1).cpu, null);
+    assert.equal(appendCpuSample(duplicate, snapshot(100)), duplicate, 'out-of-order samples cannot replace history');
+  }
+  let flood = [];
+  for (let at = 0; at < 2600; at += 1) flood = appendCpuSample(flood, snapshot(at));
+  assert.equal(flood.length, 2401);
+  assert.equal(appendCpuSample(flood, snapshot(1_000_000)).length, 1, 'long idle expires previous values');
+  assert.equal(t('history', { label: 'CPU', minutes: 10, count: 301 }), 'CPU: last 10 min, 301 samples');
+});
+
+test('spark windows use the selected time range, preserve gaps and never invent a ten-minute past', () => {
+  const samples = [{ at: 0, cpu: 0, read: 999 }, { at: 300_000, cpu: 50, read: 3 }, { at: 600_000, cpu: 100, read: 4 }];
+  const path = sparkPath(samples, 'cpu', 100, 600_000, 2000, CPU_HISTORY_MS);
+  assert.match(path, /M0.0,42.0/);
+  assert.match(path, /M140.0,23.0/);
+  assert.match(path, /M280.0,4.0/);
+  assert.doesNotMatch(path, /L/, 'gaps longer than the cadence are not connected');
+  assert.equal(sparkPath(samples, 'cpu', 100, 1_300_000, 2000, CPU_HISTORY_MS), '');
+  const cold = visibleSamples([{ at: 600_000, cpu: 20 }], 600_000, CPU_HISTORY_MS);
+  assert.equal(cold.length, 1);
+  assert.match(sparkPath(cold, 'cpu', 100, 600_000, 2000, CPU_HISTORY_MS), /^M280.0,/);
+  const invalid = [{ at: 596_000, cpu: 10 }, { at: 598_000, cpu: null }, { at: 600_000, cpu: 20 }];
+  assert.equal((sparkPath(invalid, 'cpu', 100, 600_000, 2000, CPU_HISTORY_MS).match(/M/g) || []).length, 2);
+  assert.deepEqual(plain(visibleSamples(samples, 600_000)), [samples[2]], 'default disk/network range stays one minute');
+  assert.match(source, /const maximum = ceiling \?\? Math.max\(1, \.\.\.visible.flatMap/);
+  assert.match(source, /minutes: windowMs \/ 60000, count: visible.length/);
+});
+
+test('the live store retains CPU history across dialog toggles and breaks hidden gaps without new timers', async () => {
+  const h = harness();
+  h.store.mountDock(); h.requests[0].resolve(snapshot(h.now)); await settle();
+  for (let i = 0; i < 35; i += 1) { await h.tick(2000); h.requests.at(-1).resolve(snapshot(h.now)); await settle(); }
+  const before = h.store.getSnapshot();
+  assert.equal(before.cpuHistory.length, 36);
+  assert.equal(before.history.length, 31);
+  h.store.setOpen(true); h.requests.at(-1).resolve(snapshot(h.now)); await settle();
+  h.store.setOpen(false); h.requests.at(-1).resolve(snapshot(h.now)); await settle();
+  assert.equal(h.store.getSnapshot().cpuHistory.length, 36, 'repeated timestamps do not append on toggles');
+  await h.visibility(false);
+  assert.equal(h.timers.size, 0);
+  await h.tick(120_000); await h.visibility(true);
+  h.requests.at(-1).resolve(snapshot(h.now)); await settle();
+  const after = h.store.getSnapshot();
+  assert.equal(after.history.length, 1);
+  assert.equal(after.cpuHistory.length, 37);
+  assert.equal((sparkPath(after.cpuHistory, 'cpu', 100, after.data.sampledAt, 2000, CPU_HISTORY_MS).match(/M/g) || []).length, 2);
+  await h.tick(2000); h.requests.at(-1).resolve(snapshot(500)); await settle();
+  assert.equal(h.store.getSnapshot().cpuHistory.length, 1, 'Host clock reset clears both windows');
+  h.store.dispose(); assert.equal(h.timers.size, 0);
+});
+
+
+test('real Host minute results age out in the client while latency and count history remain', async () => {
+  const h = harness({ now: 0 });
+  const monitor = createLlmHealth({ now: () => h.now });
+  const run = async reason => { for await (const chunk of monitor.listener({ provider: 'p', model: 'm' }, () => (async function* () { yield { type: 'finish', reason }; })())) assert.equal(chunk.type, 'finish'); };
+  const respond = () => h.requests.at(-1).resolve(snapshot(h.now, { llmHealth: monitor.snapshot({ detail: true }) }));
+  const read = () => minuteHealth(h.store.getSnapshot().data.llmHealth.overall);
+  h.store.mountDock(); await run({ kind: 'stop' }); respond(); await settle();
+  assert.equal(read().value, 100);
+  for (let i = 0; i < 30; i += 1) { await h.tick(2000); respond(); await settle(); }
+  assert.equal(health(h.store.getSnapshot()), 'live', 'regular fresh snapshots keep polling healthy');
+  assert.equal(read().value, null);
+  assert.equal(percent(read().value, t), '—');
+  assert.equal(h.store.getSnapshot().data.llmHealth.overall.healthPercent, 100, 'old count result still exists but cannot supply UI health');
+  assert.equal(h.store.getSnapshot().data.llmHealth.models[0].meanMs, 0, 'count latency still exists');
+  assert.equal(minuteHealth(h.store.getSnapshot().data.llmHealth.models[0]).value, null);
+  await run({ kind: 'error', failure: { code: 'SERVER' } });
+  await h.tick(2000); respond(); await settle();
+  assert.equal(read().value, 0, 'fresh all-failure minute is red 0%, not unknown');
+  monitor.dispose(); h.store.dispose();
+});
+
+
+test('real Host minute health includes configuration and refusal errors, excluding cancellation', async () => {
+  let now = 0;
+  const monitor = createLlmHealth({ now: () => now });
+  try {
+    const reasons = [{ kind: 'stop' }, { kind: 'error', failure: { code: 'SERVER' } },
+      { kind: 'error', failure: { code: 'AUTH' } }, { kind: 'error', failure: { code: 'QUOTA' } }, { kind: 'aborted' }];
+    for (const reason of reasons) {
+      const source = monitor.listener({ provider: 'p', model: 'm' }, () => (async function* () { yield { type: 'finish', reason }; })());
+      for await (const chunk of source) assert.equal(chunk.type, 'finish');
+    }
+    const data = monitor.snapshot({ detail: true });
+    assert.equal(data.overall.recent.healthPercent, 25);
+    assert.equal(minuteHealth(data.overall).value, 25);
+    assert.equal(minuteHealth(data.models[0]).value, 25);
+    assert.equal(data.overall.recent.scored, 4);
+    now = 60_000;
+    assert.equal(minuteHealth(monitor.snapshot().overall).value, null);
+  } finally { monitor.dispose(); }
 });

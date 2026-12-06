@@ -93,8 +93,9 @@ function fakeRuntime() {
     },
     fork(url, args, options) {
       assert.equal(url.pathname.endsWith('/capacity-worker.js'), true);
+      assert.equal(options.execPath, process.execPath);
       assert.deepEqual(options.execArgv, []);
-      assert.deepEqual(options.env, {});
+      assert.deepEqual(options.env, process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {});
       const child = new EventEmitter();
       Object.assign(child, { path: args[0], expectedMount: JSON.parse(args[1]), connected: true, signals: [], unreferenced: false,
         kill(signal) { this.signals.push(signal); return true; },
@@ -203,12 +204,12 @@ test('process parsers handle parentheses, UID, PID reuse and single-core CPU sem
   assert.deepEqual(parseAuxv(bigEndian32, 4, false), { clockTicks: 250 });
 });
 
-test('capacity discovery uses mountinfo allowlist, deduplicates filesystems and does not claim quota', () => {
+test('capacity discovery excludes pseudo mounts, deduplicates local filesystems and does not claim quota', () => {
   const targets = discoverCapacityTargets(mountText);
-  assert.equal(targets.length, 4);
-  assert.deepEqual(targets.map(item => item.labelKey), ['system', 'data', 'ceph', 'ceph']);
+  assert.equal(targets.length, 5);
+  assert.deepEqual(targets.map(item => item.labelKey), ['system', undefined, undefined, undefined, 'ceph']);
   assert.ok(targets.some(item => item.path === '/cluster/team space'));
-  assert.equal(targets.filter(item => item.scope === 'mount').length, 2);
+  assert.equal(targets.filter(item => item.scope === 'mount').length, 3);
   assert.equal(targets.some(item => item.scope === 'mount-quota'), false);
   assert.deepEqual(discoverCapacityTargets(mountText, [{ path: '/data/work', label: 'Project' }, { path: '/data/./work/' }]), [
     { path: '/data/work', label: 'Project', fsType: 'ext4', scope: 'filesystem' },
@@ -726,7 +727,7 @@ test('capacity never blocks a snapshot and dispose cancels worker IPC/timers wit
   const r = fakeRuntime();
   const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout });
   const snapshot = await collector.snapshot({ detail: true });
-  assert.equal(snapshot.capacities.length, 4);
+  assert.equal(snapshot.capacities.length, 5);
   assert.equal(snapshot.capacities.every(item => item.status === 'loading'), true);
   assert.equal(r.children.length, 2);
   const cleanup = collector.dispose();
@@ -1005,4 +1006,172 @@ test('single-process detail returns verbatim argv, parent and runtime facts, and
   assert.deepEqual((await collector.snapshot({ detail: true, pid: 404 })).processDetail, { pid: 404, error: 'exited' });
   // Without detail no process detail is ever read.
   assert.equal('processDetail' in await collector.snapshot({ detail: false, pid: 7 }), false);
+});
+
+test('exact disk includes override stacked, loop and partition filters without adding lower devices', async t => {
+  for (const requested of [['dm-0'], ['dm-0', 'sda', 'sda1', 'loop0', 'md0']]) {
+    const f = fixture();
+    f.files.set('/proc/diskstats', ['sda', 'sda1', 'dm-0', 'md0', 'loop0'].map(name => diskLine(name)).join('\n'));
+    f.dirs.set('/sys/block', Object.assign(new Error('no sysfs'), { code: 'EACCES' }));
+    const collector = createCollector({ ...f, diskDevices: requested, diskExcludeDevices: ['md0'] });
+    t.after(() => collector.dispose());
+    const first = await collector.snapshot();
+    const expected = requested.filter(name => name !== 'md0').sort();
+    assert.deepEqual(first.disks.devices.map(item => item.name), expected);
+    assert.equal(f.reads.has('/sys/block'), false, 'explicit disk selection is independent of sysfs');
+    f.advance(2000);
+    f.files.set('/proc/diskstats', ['sda', 'sda1', 'dm-0', 'md0', 'loop0'].map(name => diskLine(name, 104, 208, 1200)).join('\n'));
+    const second = await collector.snapshot();
+    assert.equal(second.disks.readBytesPerSecond, 51200 * expected.length);
+    assert.equal(second.errors.some(item => item.section === 'disks'), false);
+  }
+});
+
+test('exact network includes override names and topology while exclusions win', async t => {
+  for (const requested of [['bond0'], ['bond0', 'eth0', 'eth0.100', 'lo', 'veth123', 'docker0']]) {
+    const f = fixture();
+    const names = ['bond0', 'eth0', 'eth0.100', 'lo', 'veth123', 'docker0'];
+    f.files.set('/proc/net/dev', names.map(name => netLine(name)).join('\n'));
+    f.dirs.set('/sys/class/net/bond0', ['lower_eth0']);
+    f.files.set('/sys/class/net/bond0/ifindex', '3');
+    f.files.set('/sys/class/net/bond0/iflink', '3');
+    const collector = createCollector({ ...f, networkInterfaces: requested, networkExcludeInterfaces: ['docker0'] });
+    t.after(() => collector.dispose());
+    const expected = requested.filter(name => name !== 'docker0').sort();
+    assert.deepEqual((await collector.snapshot()).network.interfaces.map(item => item.name), expected);
+    f.advance(2000);
+    f.files.set('/proc/net/dev', names.map(name => netLine(name, 2000, 4000)).join('\n'));
+    const second = await collector.snapshot();
+    assert.equal(second.network.receiveBytesPerSecond, 500 * expected.length);
+    assert.equal(second.errors.some(item => item.section === 'network'), false);
+    assert.equal([...f.reads.keys()].some(path => path.startsWith('/sys/class/net/')), false);
+  }
+});
+
+test('empty selectors preserve defaults and exclusions apply to automatic names before topology', async t => {
+  const f = fixture();
+  f.files.set('/proc/diskstats', ['sda', 'sdb', 'loop0', 'dm-0'].map(name => diskLine(name)).join('\n'));
+  f.dirs.set('/sys/block', ['sda', 'sdb', 'loop0', 'dm-0']);
+  f.files.set('/proc/net/dev', ['eth0', 'eth1', 'bond0', 'lo'].map(name => netLine(name)).join('\n'));
+  for (const name of ['eth1', 'bond0']) {
+    f.files.set(`/sys/class/net/${name}/ifindex`, '3');
+    f.files.set(`/sys/class/net/${name}/iflink`, '3');
+    f.dirs.set(`/sys/class/net/${name}`, name === 'bond0' ? ['lower_eth0'] : []);
+  }
+  const collector = createCollector({ ...f, diskDevices: [], diskExcludeDevices: ['sda'],
+    networkInterfaces: [], networkExcludeInterfaces: ['eth0'] });
+  t.after(() => collector.dispose());
+  const value = await collector.snapshot();
+  assert.deepEqual(value.disks.devices.map(item => item.name), ['sdb']);
+  assert.deepEqual(value.network.interfaces.map(item => item.name), ['bond0', 'eth1']);
+  assert.equal(value.host.scope, 'system-visible');
+});
+
+test('missing requested names are unknown rows and section errors, including after disappearing', async t => {
+  const f = fixture();
+  const collector = createCollector({ ...f, diskDevices: ['sda', 'missing', 'excluded'], diskExcludeDevices: ['excluded'],
+    networkInterfaces: ['eth0', 'missing', 'excluded'], networkExcludeInterfaces: ['excluded'] });
+  t.after(() => collector.dispose());
+  await collector.snapshot();
+  f.advance(2000);
+  const second = await collector.snapshot();
+  for (const [section, key] of [['disks', 'devices'], ['network', 'interfaces']]) {
+    const missing = second[section][key].find(item => item.name === 'missing');
+    assert.ok(missing);
+    assert.equal(Object.entries(missing).filter(([field]) => field !== 'name').every(([, value]) => value === null), true);
+    assert.equal(second.errors.some(item => item.section === section && item.message.startsWith('1 requested')), true);
+    assert.equal(second[section][key].some(item => item.name === 'excluded'), false);
+  }
+  assert.equal(second.disks.devices[0].name, 'missing');
+  assert.equal(second.disks.devices.find(item => item.name === 'sda').readBytesPerSecond, 0);
+  assert.equal(second.disks.readBytesPerSecond, null, 'missing requested device prevents false idle total');
+  assert.equal(second.network.receiveBytesPerSecond, null);
+  f.advance(2000);
+  f.files.set('/proc/diskstats', '');
+  f.files.set('/proc/net/dev', '');
+  const disappeared = await collector.snapshot();
+  assert.equal(disappeared.disks.devices.find(item => item.name === 'sda').readBytesPerSecond, null);
+  assert.equal(disappeared.network.interfaces.find(item => item.name === 'eth0').receiveBytesPerSecond, null);
+  assert.equal(disappeared.errors.filter(item => item.message.startsWith('2 requested')).length, 2);
+  f.advance(2000);
+  f.files.set('/proc/diskstats', diskLine('sda'));
+  f.files.set('/proc/net/dev', netLine('eth0'));
+  const recovered = await collector.snapshot();
+  assert.equal(recovered.disks.devices.find(item => item.name === 'sda').readBytesPerSecond, null, 'reappearing device needs a new baseline');
+});
+
+test('missing sysfs and denied proc files degrade only their sections, never into successful idle', async t => {
+  const f = fixture();
+  f.dirs.set('/sys/block', Object.assign(new Error('no sysfs'), { code: 'ENOENT' }));
+  f.files.delete('/sys/class/net/eth0/ifindex');
+  const collector = createCollector(f);
+  t.after(() => collector.dispose());
+  await collector.snapshot();
+  f.advance(2000);
+  const value = await collector.snapshot();
+  assert.equal(value.disks.readBytesPerSecond, null);
+  assert.equal(value.memory.totalBytes, 1024000);
+  assert.equal(value.host.scope, 'system-visible');
+  assert.equal(value.network.interfaces[0].receiveBytesPerSecond, 0, 'proc-only NIC counters remain usable');
+  assert.deepEqual(value.errors.map(item => item.section).sort(), ['disks', 'network']);
+
+  const denied = fixture();
+  for (const path of ['/proc/stat', '/proc/diskstats', '/proc/net/dev']) {
+    denied.files.set(path, Object.assign(new Error('private denial'), { code: 'EACCES' }));
+  }
+  const unavailable = createCollector({ ...denied, diskDevices: ['sda'], networkInterfaces: ['lo'] });
+  t.after(() => unavailable.dispose());
+  const snapshot = await unavailable.snapshot();
+  assert.equal(snapshot.disks.devices[0].readBytesPerSecond, null);
+  assert.equal(snapshot.network.interfaces[0].receiveBytesPerSecond, null);
+  assert.equal(snapshot.memory.totalBytes, 1024000);
+  assert.deepEqual(snapshot.errors.map(item => item.section).sort(), ['cpu', 'disks', 'network']);
+  assert.equal(snapshot.host.scope, 'system-visible');
+  assert.equal(JSON.stringify(snapshot).includes('private denial'), false);
+});
+
+test('denied auxv keeps process CPU unknown and uses status RSS without affecting aggregate sections', async t => {
+  const f = fixture();
+  f.files.set('/proc/self/mountinfo', '');
+  f.files.set('/proc/self/auxv', Object.assign(new Error('restricted auxv'), { code: 'EACCES' }));
+  f.files.set('/proc/2/status', 'Uid: 1000 1000 1000 1000\n');
+  const collector = createCollector(f);
+  t.after(() => collector.dispose());
+  await collector.snapshot({ detail: true });
+  f.advance(2000);
+  const value = await collector.snapshot({ detail: true });
+  assert.equal(value.processes.items.find(item => item.pid === 1).rssBytes, 10240);
+  assert.equal(value.processes.items.find(item => item.pid === 2).rssBytes, null);
+  assert.equal(value.processes.items.every(item => item.cpuPercent === null), true);
+  assert.ok(value.errors.some(item => item.section === 'processes' && item.message.includes('EACCES')));
+  assert.equal(value.errors.some(item => item.section !== 'processes'), false);
+  assert.equal(value.disks.readBytesPerSecond, 0);
+  assert.equal(value.memory.totalBytes, 1024000);
+});
+
+test('selector direct-call validation requires bounded exact arrays, including empty capacity targets', () => {
+  for (const key of ['diskDevices', 'diskExcludeDevices', 'networkInterfaces', 'networkExcludeInterfaces',
+    'capacityFsTypes', 'capacityExcludeFsTypes']) {
+    for (const value of [null, '', {}, [''], ['../name'], ['with space'], Array(65).fill('name')]) {
+      assert.throws(() => createCollector({ [key]: value }), TypeError, key);
+    }
+  }
+  for (const capacityTargets of ['', { length: 0 }, Array(65).fill({ path: '/' })]) {
+    assert.throws(() => createCollector({ capacityTargets }), TypeError);
+  }
+});
+
+test('collector forwards capacity FS discovery selectors and explicit targets bypass them', async () => {
+  for (const capacityTargets of [[], [{ path: '/chosen' }]]) {
+    const f = fixture();
+    const r = fakeRuntime();
+    f.files.set('/proc/self/mountinfo', '1 0 0:1 / / rw - overlay overlay rw\n2 1 0:2 / /chosen rw - nfs server:/chosen rw');
+    const collector = createCollector({ ...f, fork: r.fork, setTimeout: r.setTimeout, clearTimeout: r.clearTimeout,
+      capacityTargets, capacityFsTypes: ['overlay', 'nfs'], capacityExcludeFsTypes: ['nfs'] });
+    const value = await collector.snapshot({ detail: true });
+    assert.deepEqual(value.capacities.map(item => item.path), capacityTargets.length ? ['/chosen'] : ['/']);
+    assert.equal(value.capacities[0].scope, 'mount');
+    r.children[0].emit('exit', 0);
+    await collector.dispose();
+  }
 });
