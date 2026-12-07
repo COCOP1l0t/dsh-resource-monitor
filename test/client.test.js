@@ -15,7 +15,7 @@ const context = vm.createContext({
 new vm.Script(source, { filename: 'client.js' }).runInContext(context, { timeout: 1000 });
 const plugin = definition.factory(() => { throw new Error('Pure logic must not import React'); });
 const { dictionaries, createStore, createSnapshotProbe, health, ratio, percent, bytes, rate, capacityLabel,
-  sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, sparkPath, interval, capacityInterval,
+  sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, CPU_SCALE_STEPS, cpuCeiling, sparkPath, interval, capacityInterval,
   resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, llmHealthOf, minuteHealth } = plugin.internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -273,7 +273,6 @@ test('failed sections break history instead of plotting fallback values as fresh
   assert.equal(history[0].memory, 25);
   assert.equal(history[0].receive, 6);
   assert.match(source, /stale: sectionFailed\(state\.data, 'cpu'\)/);
-  assert.match(source, /className: 'dshr-cores', tabIndex: 0, role: 'region'/);
 });
 
 test('host clock offset/reset does not fabricate staleness or reject future samples', async () => {
@@ -544,7 +543,8 @@ test('panel freshness follows failed requests and repeated stale timestamps whil
   assert.equal(capacityView({ ...state, data: { ...state.data, errors: [{ section: 'capacities' }] } }, item).fresh, false);
   assert.equal(sectionFresh({ ...state, data: { ...state.data, errors: [{ section: 'cpu' }] } }, 'cpu'), false);
   assert.equal(sectionFresh({ ...state, data: { ...state.data, errors: [{ section: 'cpu' }] } }, 'memory'), true);
-  assert.match(source, /const fresh = sectionFresh\(state, 'cpu'\)/);
+  // The CPU gate now only colours the header box; the panel has no per-core bars to gate.
+  assert.match(source, /!fresh\('cpu'\), fresh\('cpu'\) \? loadLevel\(cpuValue, thresholds\.cpu\) : 0/);
   assert.match(source, /fresh: sectionFresh\(state, 'memory'\)/);
   assert.match(source, /capacityView\(state, item\)/);
 });
@@ -772,8 +772,26 @@ test('spark windows use the selected time range, preserve gaps and never invent 
   const invalid = [{ at: 596_000, cpu: 10 }, { at: 598_000, cpu: null }, { at: 600_000, cpu: 20 }];
   assert.equal((sparkPath(invalid, 'cpu', 100, 600_000, 2000, CPU_HISTORY_MS).match(/M/g) || []).length, 2);
   assert.deepEqual(plain(visibleSamples(samples, 600_000)), [samples[2]], 'default disk/network range stays one minute');
-  assert.match(source, /const maximum = ceiling \?\? Math.max\(1, \.\.\.visible.flatMap/);
+  assert.match(source, /const maximum = scale \? scale\(peak\) : Math.max\(1, peak\)/);
+  assert.match(source, /const peak = Math.max\(0, \.\.\.visible.flatMap/);
   assert.match(source, /minutes: windowMs \/ 60000, count: visible.length/);
+});
+
+test('CPU curve scales to fixed percentage steps that hold the visible peak', () => {
+  assert.deepEqual(plain(CPU_SCALE_STEPS), [10, 25, 50, 100]);
+  for (const [peak, ceiling] of [[0, 10], [3.2, 10], [10, 10], [10.1, 25], [25, 25], [49.9, 50], [50.1, 100], [100, 100], [140, 100]]) {
+    assert.equal(cpuCeiling(peak), ceiling, `peak ${peak}`);
+  }
+  // Light load is a readable curve, not a flat line on the baseline of a 0–100% axis.
+  const light = [{ at: 598_000, cpu: 4 }, { at: 600_000, cpu: 8 }];
+  const lightPath = sparkPath(light, 'cpu', cpuCeiling(8), 600_000, 2000, CPU_HISTORY_MS);
+  assert.equal(lightPath, 'M279.1,26.8l0.1,0L280.0,11.6');
+  assert.equal(sparkPath(light, 'cpu', 100, 600_000, 2000, CPU_HISTORY_MS), 'M279.1,40.5l0.1,0L280.0,39.0');
+  assert.equal(t('historyScale', { label: 'CPU', minutes: 10, count: 301, max: '25%' }), 'CPU: last 10 min, 301 samples, scale 0–25%');
+  assert.equal(dictionaries.zh.historyScale, '{label}：最近 {minutes} 分钟，{count} 个样本，纵轴 0–{max}');
+  // Disk/Network keep fitting their raw peak with the plain description.
+  const io = source.slice(source.indexOf('function IoLead('), source.indexOf('function Disk('));
+  assert.match(io, /h\(Spark, \{ state, series, label \}\)/);
 });
 
 test('the live store retains CPU history across dialog toggles and breaks hidden gaps without new timers', async () => {

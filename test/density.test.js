@@ -49,7 +49,10 @@ test('normal detail omits administrative footers and duplicate cadence', () => {
 
 test('every metric survives the redesign', () => {
   const cpu = section('Cpu', 'Memory');
-  for (const metric of ['cpu?.percent', 'cpu?.iowaitPercent', 'cpu?.stealPercent', 'cpu?.cores', 'core.percent']) assert.ok(cpu.includes(metric), metric);
+  for (const metric of ['cpu?.percent', 'cpu?.iowaitPercent', 'cpu?.stealPercent', 'state.cpuHistory']) assert.ok(cpu.includes(metric), metric);
+  // CPU is one average-usage curve, like Disk/Network: no per-core list.
+  assert.doesNotMatch(cpu, /cpu\?\.cores|core\.percent|dshr-cores?|perCore/);
+  assert.doesNotMatch(source, /dshr-cores?\b|\bperCore\b|t\('core'|\bcore: '/);
   const memory = section('Memory', 'Table');
   for (const metric of ['usage', 'memoryAmount', 'availableBytes', 'cachedBytes', 'swapTotalBytes', 'swapUsedBytes']) assert.ok(memory.includes(metric), metric);
   const disk = section('Disk', 'Network');
@@ -90,7 +93,6 @@ test('native dialog, keyboard scroll and theme-only colours remain intact', () =
   assert.match(rule('.dshr-col'), /min-height:0;overflow:auto/);
   assert.match(rule('.dshr-pane'), /min-height:0;min-width:0;overflow:auto/);
   assert.match(source, /className: 'dshr-col', tabIndex: 0, role: 'region'/);
-  assert.match(source, /className: 'dshr-cores', tabIndex: 0, role: 'region'/);
   assert.match(source, /className: 'dshr-scroll', tabIndex: 0, role: 'region'/);
   assert.match(source, /dialog\.showModal\(\)/);
   assert.doesNotMatch(panel, /#[\da-f]{3,8}\b|rgba?\(|hsla?\(/i);
@@ -174,7 +176,7 @@ test('detail removes guide, load average, samples and purpose summary but preser
   assert.match(capacities, /!fresh && valid\(item.sampledAt\) && t\('sampled'/);
   const cpu = section('Cpu', 'Memory');
   assert.doesNotMatch(cpu, /loadShort|cpu\?\.load|t\('load'\)/);
-  assert.match(cpu, /h\(Spark, \{ state, history: state.cpuHistory, windowMs: CPU_HISTORY_MS, series: \['cpu'\], label: t\('cpu'\), ceiling: 100 \}\)/);
+  assert.match(cpu, /h\(Spark, \{ state, history: state.cpuHistory, windowMs: CPU_HISTORY_MS, series: \['cpu'\], label: t\('cpu'\), scale: cpuCeiling \}\)/);
   const io = section('IoLead', 'Disk');
   assert.match(io, /h\(Spark, \{ state, series, label \}\)/, 'I/O keeps the one-minute defaults');
   const health = section('ModelHealth', 'Capacities');

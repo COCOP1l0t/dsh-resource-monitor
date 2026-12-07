@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
         sampled: 'Last sampled: {time}', noSample: 'Not sampled', cadence: 'Metrics {metrics}s · Capacity {capacity}s',
         uptime: 'Uptime {duration}', duration: '{days}d {hours}h {minutes}m',
         cpuTotal: 'Total · 0–100%',
-        iowait: 'I/O wait', steal: 'Steal', core: 'Core {id}', perCore: 'Per-core usage',
+        iowait: 'I/O wait', steal: 'Steal',
         used: 'Used', available: 'Available', cached: 'Cached', swap: 'Swap', swapOff: 'Not configured',
         usedOf: '{used} / {total}', percent: '{value}%', read: 'Read', write: 'Write', receive: 'Receive', transmit: 'Transmit',
         diskScope: 'Default selection: local block devices',
@@ -42,6 +42,7 @@ window.__ModuleLoader__.load({
         devices: 'Devices', device: 'Device', interfaces: 'Interfaces', interface: 'Interface', iops: 'IOPS · R / W', await: 'Await', util: 'Busy',
         noDevices: 'No data', noInterfaces: 'No data',
         minute: 'Last 1 min', history: '{label}: last {minutes} min, {count} samples',
+        historyScale: '{label}: last {minutes} min, {count} samples, scale 0–{max}',
         capacityCadence: 'Async · every {seconds}s', capacityLoading: 'Calculating…', capacityError: 'Unavailable', capacityTimeout: 'Timed out',
         noCapacities: 'No data', capacityFree: '{value} available',
         capacityStale: 'Stale', mountScope: 'Capacity source: mount (statfs)', mountScopeTitle: 'Quota semantics: depend on the mount driver',
@@ -112,7 +113,7 @@ window.__ModuleLoader__.load({
         sampled: '上次采样 {time}', noSample: '未采样', cadence: '指标 {metrics} 秒 · 容量 {capacity} 秒',
         uptime: '运行 {duration}', duration: '{days}天 {hours}小时 {minutes}分钟',
         cpuTotal: '总占用 · 0–100%',
-        iowait: 'I/O 等待', steal: '被抢占', core: '核心 {id}', perCore: '各核心占用',
+        iowait: 'I/O 等待', steal: '被抢占',
         used: '已用', available: '可用', cached: '缓存', swap: '交换空间', swapOff: '未配置',
         usedOf: '{used} / {total}', percent: '{value}%', read: '读取', write: '写入', receive: '接收', transmit: '发送',
         diskScope: '默认选择: 本地块设备',
@@ -128,6 +129,7 @@ window.__ModuleLoader__.load({
         devices: '设备', device: '设备', interfaces: '接口', interface: '接口', iops: 'IOPS · 读 / 写', await: '等待', util: '繁忙度',
         noDevices: '无数据', noInterfaces: '无数据',
         minute: '最近 1 分钟', history: '{label}：最近 {minutes} 分钟，{count} 个样本',
+        historyScale: '{label}：最近 {minutes} 分钟，{count} 个样本，纵轴 0–{max}',
         capacityCadence: '异步 · 每 {seconds} 秒', capacityLoading: '计算中…', capacityError: '不可用', capacityTimeout: '已超时',
         noCapacities: '无数据', capacityFree: '可用 {value}',
         capacityStale: '已过期', mountScope: '容量来源: 挂载 (statfs)', mountScopeTitle: '配额口径: 取决于挂载驱动',
@@ -458,6 +460,10 @@ window.__ModuleLoader__.load({
     }
     const visibleSamples = (history, endAt, windowMs = HISTORY_MS) =>
       history.filter(sample => sample.at >= endAt - windowMs && sample.at <= endAt);
+    // The CPU chart scales to its visible peak like the I/O charts, but in fixed percentage
+    // steps: light load still reads as a curve and the axis does not jump with every sample.
+    const CPU_SCALE_STEPS = [10, 25, 50, 100];
+    const cpuCeiling = (peak) => CPU_SCALE_STEPS.find((step) => peak <= step) ?? 100;
     // Nulls and long gaps break the line instead of manufacturing zero usage.
     function sparkPath(history, key, ceiling, endAt, intervalMs = POLL_MS, windowMs = HISTORY_MS) {
       const end = endAt ?? history[history.length - 1]?.at ?? 0;
@@ -768,7 +774,7 @@ window.__ModuleLoader__.load({
 .dshr-dialog *{box-sizing:border-box}
 .dshr-dialog h1,.dshr-dialog h2,.dshr-dialog p{margin:0}
 .dshr-dialog button{font:inherit;color:var(--dsw-alias-label-primary);background:transparent;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;cursor:pointer;padding:2px 10px;min-height:26px}
-.dshr-dialog button:focus-visible,.dshr-dialog summary:focus-visible,.dshr-col:focus-visible,.dshr-pane:focus-visible,.dshr-scroll:focus-visible,.dshr-cores:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
+.dshr-dialog button:focus-visible,.dshr-dialog summary:focus-visible,.dshr-col:focus-visible,.dshr-pane:focus-visible,.dshr-scroll:focus-visible{outline:2px solid var(--dsw-alias-label-primary);outline-offset:1px}
 .dshr-muted{color:var(--dsw-alias-label-secondary)}
 .dshr-head{flex:none;display:flex;align-items:center;gap:12px;padding:10px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}
 .dshr-dialog h1{font-size:14px;font-weight:600;flex:none}
@@ -814,10 +820,6 @@ window.__ModuleLoader__.load({
 .dshr-sw{display:inline-block;width:12px;height:0;border-top:2px solid var(--dsw-alias-state-success-primary);vertical-align:middle;margin-inline-end:4px}
 .dshr-sw.dshr-s2{border-top-style:dashed;border-top-color:var(--dsw-alias-label-secondary)}
 .dshr-rates{display:grid;gap:2px;flex:none;min-width:150px}
-.dshr-cores{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:3px 14px;margin-top:8px;max-height:140px;overflow:auto;overscroll-behavior:contain}
-.dshr-core{display:grid;grid-template-columns:18px minmax(0,1fr) 44px;align-items:center;gap:6px;font-size:11px;line-height:14px}
-.dshr-core .dshr-bar{height:4px}
-.dshr-core>span:last-child{text-align:end}
 .dshr-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;margin-top:8px}
 .dshr-table{width:100%;border-collapse:collapse;white-space:nowrap}
 .dshr-table th{text-align:start;font-weight:400;color:var(--dsw-alias-label-secondary);padding:3px 8px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);position:sticky;top:0;z-index:1}
@@ -892,7 +894,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, ago, latency, meanLatencyTitle, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, ago, latency, meanLatencyTitle, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, CPU_SCALE_STEPS, cpuCeiling, sparkPath, health, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -975,11 +977,15 @@ window.__ModuleLoader__.load({
             ...(known ? { 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': clamp(value) } : {}),
           }, known && h('div', { className: 'dshr-fill', 'data-tone': fresh ? tone(value) : 'unknown', style: fillStyle(value, fresh, color) }));
         }
-        function Spark({ state, series, label, ceiling, history = state.history, windowMs = HISTORY_MS }) {
+        // scale: optional peak → ceiling mapping; without it the chart fits its raw visible peak.
+        function Spark({ state, series, label, scale, history = state.history, windowMs = HISTORY_MS }) {
           const endAt = hostNow(state);
           const visible = visibleSamples(history, endAt, windowMs);
-          const maximum = ceiling ?? Math.max(1, ...visible.flatMap((point) => series.map((key) => valid(point[key]) ? point[key] : 0)));
-          const description = t('history', { label, minutes: windowMs / 60000, count: visible.length });
+          const peak = Math.max(0, ...visible.flatMap((point) => series.map((key) => valid(point[key]) ? point[key] : 0)));
+          const maximum = scale ? scale(peak) : Math.max(1, peak);
+          const description = scale
+            ? t('historyScale', { label, minutes: windowMs / 60000, count: visible.length, max: t('percent', { value: maximum }) })
+            : t('history', { label, minutes: windowMs / 60000, count: visible.length });
           return h('svg', { className: 'dshr-spark', viewBox: '0 0 280 46', preserveAspectRatio: 'none', role: 'img',
             'aria-label': description,
           }, h('title', null, description), h('path', { className: 'dshr-spark-base', d: 'M0,43H280', fill: 'none' }),
@@ -1049,20 +1055,16 @@ window.__ModuleLoader__.load({
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
         }
+        // One average-usage curve like Disk/Network; per-core rows are deliberately not listed.
         function Cpu({ state }) {
           const cpu = state.data?.cpu;
-          const fresh = sectionFresh(state, 'cpu');
           return h(Section, { title: t('cpu'), stale: sectionFailed(state.data, 'cpu') },
             h('div', { className: 'dshr-lead' },
               h('strong', { className: 'dshr-big dshr-mono', 'data-tone': valid(cpu?.percent) ? 'known' : 'unknown' }, percent(cpu?.percent, t)),
               coreCount(state.data) && h('span', { className: 'dshr-muted dshr-cpu-meaning' }, t('cpuAverage', { count: coreCount(state.data) })),
-              h(Spark, { state, history: state.cpuHistory, windowMs: CPU_HISTORY_MS, series: ['cpu'], label: t('cpu'), ceiling: 100 })),
+              h(Spark, { state, history: state.cpuHistory, windowMs: CPU_HISTORY_MS, series: ['cpu'], label: t('cpu'), scale: cpuCeiling })),
             h('div', { className: 'dshr-kvs' },
-              h(Kv, { label: t('iowait'), value: percent(cpu?.iowaitPercent, t) }), h(Kv, { label: t('steal'), value: percent(cpu?.stealPercent, t) })),
-            h('div', { className: 'dshr-cores', tabIndex: 0, role: 'region', 'aria-label': t('perCore') }, list(cpu?.cores).map((core) => h('div', { className: 'dshr-core', key: core.id },
-              h('span', { className: 'dshr-muted dshr-mono' }, core.id),
-              h(Bar, { value: core.percent, label: t('core', { id: core.id }), fresh }),
-              h('span', { className: 'dshr-mono' }, percent(core.percent, t))))));
+              h(Kv, { label: t('iowait'), value: percent(cpu?.iowaitPercent, t) }), h(Kv, { label: t('steal'), value: percent(cpu?.stealPercent, t) })));
         }
         function Memory({ state }) {
           const memory = state.data?.memory;
