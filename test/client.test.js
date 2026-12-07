@@ -840,6 +840,52 @@ test('real Host minute results age out in the client while latency and count his
 });
 
 
+test('detail polling removes idle model rows and restores them on a failed call', async () => {
+  const h = harness({ now: 0 });
+  const monitor = createLlmHealth({ now: () => h.now });
+  const run = async () => {
+    for await (const chunk of monitor.listener({ provider: 'p', model: 'm', purpose: 'session-title' },
+      () => (async function* () { yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER' } } }; })())) {
+      assert.equal(chunk.type, 'finish');
+    }
+  };
+  const respond = async () => {
+    assert.equal(h.requests.at(-1).url.searchParams.get('detail'), '1');
+    h.requests.at(-1).resolve(snapshot(h.now, { llmHealth: monitor.snapshot({ detail: true }) }));
+    await settle();
+  };
+  const rows = () => h.store.getSnapshot().data.llmHealth.models;
+  try {
+    await run();
+    h.store.setOpen(true); await respond();
+    assert.equal(rows().length, 1);
+    for (let i = 0; i < 149; i += 1) { await h.tick(2000); await respond(); }
+    assert.equal(rows().length, 1, 'failed background calls stay visible for five minutes');
+    await h.tick(2000); await respond();
+    assert.equal(rows().length, 0, 'the next successful poll replaces the table without retaining old rows');
+    assert.equal(h.store.getSnapshot().data.llmHealth.overall.attempts, 0);
+    assert.equal(health(h.store.getSnapshot()), 'live', 'an empty model table is not a transport failure');
+    await run();
+    await h.tick(2000); await respond();
+    assert.equal(rows().length, 1);
+    assert.equal(minuteHealth(rows()[0]).value, 0, 'a failed call restores the row');
+    await h.visibility(false);
+    await h.tick(300_000);
+    await h.visibility(true); await respond();
+    assert.equal(rows().length, 0, 'the first refreshed snapshot removes rows that expired while hidden');
+  } finally {
+    monitor.dispose(); h.store.dispose();
+  }
+});
+
+test('model table empty state covers background-only history and has matching translations', () => {
+  const model = source.slice(source.indexOf('function ModelHealth('), source.indexOf('function Capacities('));
+  assert.match(model, /: h\('p', \{ className: 'dshr-empty' \}, t\(state.detailPending \? 'detailLoading' : 'noModels'\)\)/);
+  assert.doesNotMatch(model, /overall\.attempts/);
+  assert.equal(dictionaries.zh.noModels, '最近 5 分钟无模型调用');
+  assert.equal(dictionaries.en.noModels, 'No model calls in the last 5 minutes');
+});
+
 test('real Host minute health includes configuration and refusal errors, excluding cancellation', async () => {
   let now = 0;
   const monitor = createLlmHealth({ now: () => now });

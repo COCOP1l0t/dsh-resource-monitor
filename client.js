@@ -82,7 +82,7 @@ window.__ModuleLoader__.load({
         modelP50Title: '50th percentile of successful request durations among the last {size} finished requests per model · all purposes · dispatch to final chunk, not time to first token',
         modelP95Title: 'p95 duration: dispatch → final chunk · successful requests among the last {size} finished per model · ≥20 successful samples',
 
-        noModels: 'No data', timelineUnavailable: 'Request history unavailable',
+        noModels: 'No model calls in the last 5 minutes', timelineUnavailable: 'Request history unavailable',
         timelineStart: '{minutes} min ago', timelineEnd: 'now', timelinePeak: 'peak {count}/min', notScored: 'Cancelled',
         timelineAria: 'Last {minutes} min: {success} succeeded, {failure} errors, {other} cancelled',
         seconds: '{value} s',
@@ -169,7 +169,7 @@ window.__ModuleLoader__.load({
         modelP50Title: '每模型最近 {size} 次已结束请求中，成功请求耗时的第 50 百分位数 · 全部用途 · 从发出到最后分片，非首字延迟',
         modelP95Title: 'p95 耗时：发出 → 最后分片 · 每模型最近 {size} 次已结束请求中的成功请求 · 至少 20 个成功样本',
 
-        noModels: '无数据', timelineUnavailable: '请求历史不可用',
+        noModels: '最近 5 分钟无模型调用', timelineUnavailable: '请求历史不可用',
         timelineStart: '{minutes} 分钟前', timelineEnd: '现在', timelinePeak: '峰值 {count}/分钟', notScored: '已取消',
         timelineAria: '最近 {minutes} 分钟：成功 {success} 次，错误 {failure} 次，取消 {other} 次',
         seconds: '{value} 秒',
@@ -1191,7 +1191,7 @@ window.__ModuleLoader__.load({
                 h('td', { className: 'dshr-num dshr-mono' }, latency(item.p50Ms, t)),
                 h('td', { className: 'dshr-num dshr-mono' }, latency(item.p95Ms, t)),
                 h('td', { className: 'dshr-num dshr-mono dshr-muted', title: item.lastFailure ? t('lastErrorValue', { code: failureText(item.lastFailure), time: time(item.lastFailure.at, locale, t) }) : undefined }, failureText(item.lastFailure) ?? t('unavailable')))))))
-              : (state.detailPending || (overall.attempts ?? 0) > 0) && h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noModels')),
+              : h('p', { className: 'dshr-empty' }, t(state.detailPending ? 'detailLoading' : 'noModels')),
             timeline.length > 0 && h(Timeline, { timeline, fresh, bucketMs: healthData.bucketMs }));
         }
         function Capacities({ state, locale }) {

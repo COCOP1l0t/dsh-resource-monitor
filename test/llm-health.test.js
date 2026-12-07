@@ -139,7 +139,7 @@ test('count-window health is success / (success + all errors), from the first fi
   clock += 2 * 60 * 60_000;
   view = health.snapshot({ detail: true });
   assert.equal(view.overall.healthPercent, 4 / 7 * 100);
-  assert.equal(view.models[0].attempts, 9);
+  assert.deepEqual(view.models, [], 'idle model rows disappear without clearing count history');
   assert.equal(view.timeline.reduce((sum, bucket) => sum + bucket.success, 0), 0, 'the chart is still the last hour');
   // Thirty newer attempts push every older outcome out of the window.
   for (let i = 0; i < 27; i += 1) await run({ kind: 'stop' });
@@ -288,10 +288,12 @@ test('the snapshot reports idle time, reliability and sample-gated p95', () => {
   clock += 1000;
   health.record({ provider: 'p', model: 'm', purpose: 'chat', startedAt: clock - 500 }, { kind: 'stop' });
   assert.equal(view().p95Ms, 118);
-  clock += 45 * 60_000;
+  clock += 2 * 60_000;
+  assert.equal(health.snapshot({ detail: true }).models[0].idleMs, 2 * 60_000, 'visible model rows carry their own finish idle time');
+  clock += 43 * 60_000;
   assert.equal(view().idleMs, 45 * 60_000);
   const detail = health.snapshot({ detail: true });
-  assert.equal(detail.models[0].idleMs, 45 * 60_000, 'per-model rows carry their own idle time');
+  assert.deepEqual(detail.models, [], 'rows expire while overall and purpose history remain');
   assert.equal(detail.purposes[0].idleMs, 45 * 60_000);
   const { reliableAfter, staleAfterMs } = health.snapshot();
   assert.deepEqual({ reliableAfter, staleAfterMs }, { reliableAfter: 10, staleAfterMs: 30 * 60_000 });
@@ -797,13 +799,139 @@ test('the first in-flight model is visible at listener entry without fabricated 
   assert.equal(row.idleMs, 0);
 });
 
+test('model rows expire exactly five minutes after dispatch and return with retained history', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const send = reason => health.listener({ provider: 'p', model: 'm' }, () => stream([finish(reason)]));
+  const first = send({ kind: 'stop' });
+  clock = 100;
+  await drain(first);
+  clock = 200;
+  await drain(send(fail('SERVER')));
+  const original = health.snapshot({ detail: true }).models[0];
+  clock = 300_199;
+  const before = health.snapshot({ detail: true });
+  assert.equal(before.models.length, 1, 'failed dispatch also resets the five-minute window');
+  assert.equal(before.models[0].rpm, 0, 'zero RPM does not expire a row before five minutes');
+  assert.equal(before.models[0].recent.healthPercent, null);
+  assert.equal(before.models[0].meanMs, 100);
+  clock = 300_200;
+  const expired = health.snapshot({ detail: true });
+  assert.deepEqual(expired.models, []);
+  assert.deepEqual(expired.overall, { ...before.overall, idleMs: before.overall.idleMs + 1 });
+  assert.deepEqual(expired.timeline, before.timeline, 'row expiry does not clear the hourly chart');
+  clock = 600_000;
+  const retry = send(fail('AUTH'));
+  let row = health.snapshot({ detail: true }).models[0];
+  assert.equal(row.id, original.id);
+  assert.equal(row.rpm, 1, 'a new dispatch restores the row before its result');
+  assert.equal(row.attempts, 2);
+  assert.equal(row.meanMs, 100);
+  assert.deepEqual(row.lastFailure, original.lastFailure, 'hidden rows retain their last-N history');
+  await drain(retry);
+  row = health.snapshot({ detail: true }).models[0];
+  assert.equal(row.attempts, 3);
+  assert.equal(row.recent.healthPercent, 0);
+  clock = 899_999;
+  assert.equal(health.snapshot({ detail: true }).models.length, 1);
+  clock = 900_000;
+  assert.deepEqual(health.snapshot({ detail: true }).models, []);
+});
+
+test('row expiry counts all outcomes, retries and background purposes independently by provider', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const reasons = [{ kind: 'stop' }, fail('SERVER'), fail('AUTH'), fail('QUOTA'), { kind: 'aborted' }];
+  for (const [index, reason] of reasons.entries()) {
+    clock = index * 1000;
+    await drain(health.listener({ provider: `p${index}`, model: 'shared', purpose: 'session-title' }, () => stream([finish(reason)])));
+  }
+  assert.equal(health.snapshot().overall.attempts, 0, 'background calls are still excluded from headline counts');
+  for (let i = 0; i < reasons.length; i += 1) {
+    clock = 300_000 + i * 1000;
+    assert.deepEqual(health.snapshot({ detail: true }).models.map(row => row.provider).sort(),
+      reasons.slice(i + 1).map((_, j) => `p${i + j + 1}`));
+  }
+  clock += 1000;
+  const error = new Error('downstream failure');
+  assert.throws(() => health.listener({ provider: 'p0', model: 'shared' }, () => { throw error; }), error);
+  assert.equal(health.snapshot({ detail: true }).models[0].provider, 'p0', 'dispatch counts even if downstream throws before yielding a finish');
+});
+
+test('long requests expire from dispatch and neither late success nor failure resurrects the row', async () => {
+  for (const reason of [{ kind: 'stop' }, fail('SERVER')]) {
+    let clock = 0;
+    const health = createLlmHealth({ now: () => clock });
+    const pending = health.listener({ provider: 'p', model: 'slow' }, () => stream([finish(reason)]));
+    clock = 299_999;
+    assert.equal(health.snapshot({ detail: true }).models.length, 1, 'timestamp zero is a valid dispatch');
+    clock = 300_000;
+    assert.deepEqual(health.snapshot({ detail: true }).models, [], 'in-flight requests do not extend visibility');
+    clock += 1000;
+    await drain(pending);
+    const view = health.snapshot({ detail: true });
+    assert.deepEqual(view.models, [], 'finishing is not a new call');
+    assert.equal(view.overall.attempts, 1, 'late outcomes still contribute to history and health');
+    assert.equal(view.overall.recent.finished, 1);
+  }
+});
+
+test('out-of-order finishes preserve the newest dispatch without extending its visibility', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const send = () => health.listener({ provider: 'p', model: 'm' }, () => stream([finish({ kind: 'stop' })]));
+  const older = send();
+  clock = 240_000;
+  const newer = send();
+  clock = 250_000;
+  await drain(newer);
+  clock = 310_000;
+  await drain(older);
+  let view = health.snapshot({ detail: true });
+  assert.equal(view.models.length, 1, 'an old finish cannot overwrite a newer dispatch');
+  assert.equal(view.models[0].attempts, 2);
+  clock = 539_999;
+  assert.equal(health.snapshot({ detail: true }).models.length, 1);
+  clock = 540_000;
+  assert.deepEqual(health.snapshot({ detail: true }).models, [], 'late finishes never extend the newer dispatch deadline');
+});
+
+test('late finishes of evicted models keep their original dispatch deadline', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock, maxModels: 2 });
+  const send = model => health.listener({ provider: 'p', model }, () => stream([finish({ kind: 'stop' })]));
+  const old = send('old');
+  clock = 300_000;
+  send('new-a');
+  clock += 1;
+  send('new-b');
+  assert.deepEqual(health.snapshot({ detail: true }).models.map(row => row.model), ['new-b', 'new-a']);
+  await drain(old);
+  assert.deepEqual(health.snapshot({ detail: true }).models.map(row => row.model), ['new-b'], 'recreating an evicted scope on finish must not make its expired row visible');
+});
+
+test('expired rows are filtered before the twelve-model display cap', async () => {
+  let clock = 0;
+  const health = createLlmHealth({ now: () => clock });
+  const old = health.listener({ provider: 'p', model: 'old' }, () => stream([finish({ kind: 'stop' })]));
+  clock = 300_000;
+  for (let i = 0; i < 12; i += 1) {
+    clock += 1;
+    health.listener({ provider: 'p', model: `new-${i}` }, () => stream([]));
+  }
+  clock += 1;
+  await drain(old);
+  const rows = health.snapshot({ detail: true }).models;
+  assert.deepEqual(rows.map(row => row.model), Array.from({ length: 12 }, (_, i) => `new-${11 - i}`));
+});
+
 test('new sends touch model ordering but never reset finished health idle time', async () => {
   let clock = 0;
   const health = createLlmHealth({ now: () => clock });
   await drain(health.listener({ provider: 'p', model: 'old' }, () => stream([finish(fail('SERVER'))])));
   clock = 1000;
   await drain(health.listener({ provider: 'p', model: 'new' }, () => stream([finish({ kind: 'stop' })])));
-  clock = 2 * 60 * 60_000;
+  clock = 2 * 60_000;
   const before = health.snapshot({ detail: true }).models.find(row => row.model === 'old');
   assert.equal(before.rpm, 0, 'idle model keeps its health outcome but has zero RPM');
   const inFlight = health.listener({ provider: 'p', model: 'old' }, () => stream([finish({ kind: 'stop' })]));

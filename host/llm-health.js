@@ -19,6 +19,7 @@
 
 import { createHash } from 'node:crypto';
 
+const MODEL_ROW_IDLE_MS = 5 * 60_000;
 const SUCCESS = new Set(['stop', 'tool-calls', 'max-tokens']);
 // Provider-side faults: transient, overload or broken responses. These lower health.
 const PROVIDER_CODES = new Set([
@@ -180,8 +181,9 @@ export function createLlmHealth(options = {}) {
   const recentCap = options.recentCap ?? 10_000;
   const startedAt = now();
   let primary = createRing(windowSize);
-  // Tuple key → { provider, model, ring, purposes:Set, activeAt }; purpose → { ring, activeAt }.
-  // Model activity includes sends for ordering/eviction; health age comes only from its outcome ring.
+  // Tuple key → { provider, model, ring, purposes:Set, activeAt, lastCalledAt }; purpose → { ring, activeAt }.
+  // Sends/finishes control ordering/eviction, but only dispatch time keeps a model row visible.
+  // Health age comes only from its outcome ring, retained even while the row is hidden.
   const models = new Map();
   const purposes = new Map();
   const buckets = new Array(bucketCount);
@@ -233,7 +235,11 @@ export function createLlmHealth(options = {}) {
 
   function touchModel(meta, at) {
     const key = meta.modelId ?? modelKey(meta);
-    const model = scope(models, key, maxModels, () => ({ key, provider: safeLabel(meta.provider, 'unknown'), model: safeLabel(meta.model, 'unknown'), purposes: new Set() }));
+    const model = scope(models, key, maxModels, () => ({ key, provider: safeLabel(meta.provider, 'unknown'), model: safeLabel(meta.model, 'unknown'), purposes: new Set(), lastCalledAt: null }));
+    // Finishes retain their original dispatch time, including after scope eviction.
+    // Concurrent requests can finish out of order, so never move the last call back.
+    const calledAt = Number.isFinite(meta.startedAt) ? meta.startedAt : at;
+    if (Number.isFinite(calledAt)) model.lastCalledAt = Math.max(model.lastCalledAt ?? -Infinity, calledAt);
     // Refresh insertion order on both dispatch and finish; keep only the most recently
     // observed maxPurposes labels, including streams that have not finished yet.
     const purpose = safeLabel(meta.purpose, 'chat');
@@ -378,14 +384,18 @@ export function createLlmHealth(options = {}) {
     const result = { windowSize, minAttempts, reliableAfter, staleAfterMs, trackingSince: startedAt, primaryPurpose, overall, recent };
     if (!detail) return result;
     const byRecent = (a, b) => b.activeAt - a.activeAt;
-    result.models = [...models.values()].sort(byRecent).slice(0, 12).map(model => {
-      const summary = summarize(model.ring.values());
-      return {
-        id: model.key, provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
-        ...summary, idleMs: summary.lastAt === null ? null : Math.max(0, at - summary.lastAt),
-        recent: summarizeRecent(countsByModel.get(model.key) ?? emptyCounts()),
-      };
-    });
+    // Row expiry is independent of recent health and the retained last-N history.
+    // Filter before the display cap so late finishes cannot displace recently called models.
+    result.models = [...models.values()]
+      .filter(model => model.lastCalledAt !== null && at - model.lastCalledAt < MODEL_ROW_IDLE_MS)
+      .sort(byRecent).slice(0, 12).map(model => {
+        const summary = summarize(model.ring.values());
+        return {
+          id: model.key, provider: model.provider, model: model.model, purposes: [...model.purposes].sort(), rpm: rpmByModel.get(model.key) ?? 0,
+          ...summary, idleMs: summary.lastAt === null ? null : Math.max(0, at - summary.lastAt),
+          recent: summarizeRecent(countsByModel.get(model.key) ?? emptyCounts()),
+        };
+      });
     result.purposes = [...purposes.values()].sort(byRecent).map(purpose => {
       const { lastFailure, ...summary } = summarize(purpose.ring.values());
       return { purpose: purpose.purpose, ...summary, idleMs: Math.max(0, at - purpose.activeAt) };
