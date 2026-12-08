@@ -517,6 +517,9 @@ window.__ModuleLoader__.load({
       const key = { auth: 'errorAuth', http: 'errorHttp', timeout: 'errorTimeout', schema: 'errorSchema' }[error.kind] ?? 'errorNetwork';
       return t(key, { status: error.status });
     }
+    // A blank New Session has no Session header, so the header seat cannot hold the box
+    // yet. The frame-level copy fills that gap and yields once the header one mounts.
+    const floatingDockVisible = (panelId, headerDocks) => panelId === null && headerDocks === 0;
 
     // Explicit read-only Inspect probe, deliberately separate from UI polling/state.
     // Calling this verifies authenticated transport, NOT visibility or UI interaction.
@@ -567,12 +570,13 @@ window.__ModuleLoader__.load({
       };
     }
 
-    // A single store per apply owns polling across all session docks and the root overlay.
+    // A single store per apply owns polling across the header/frame docks and the root overlay.
     // The injected clock/transport are plain interfaces so tests require neither React nor a DOM.
     function createStore(env) {
-      let state = { data: null, freshAt: null, history: [], cpuHistory: [], open: false, sort: 'cpu', expandedPid: null, error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false };
+      let state = { data: null, freshAt: null, history: [], cpuHistory: [], open: false, sort: 'cpu', expandedPid: null, error: null, hidden: !env.visible(), now: env.now(), detailPending: false, dialogError: false, headerDocks: 0 };
       const listeners = new Set();
       let docks = 0;
+      let headerDocks = 0;
       let overlays = 0;
       let disposed = false;
       let timer = null;
@@ -687,11 +691,24 @@ window.__ModuleLoader__.load({
         getSnapshot: () => state,
         inspect: () => ({ docks, overlays, polling: allowed(), inflight: !!inflight, blocked, lastRequest, health: health({ ...state, now: env.now() }), ...state }),
         subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-        mountDock() {
+        mountDock(host = 'header') {
           docks += 1;
+          if (host === 'header') {
+            headerDocks += 1;
+            if (headerDocks === 1) publish({ headerDocks });
+          }
           if (docks === 1) syncActivity();
           let released = false;
-          return () => { if (released) return; released = true; docks -= 1; if (!docks) syncActivity(); };
+          return () => {
+            if (released) return;
+            released = true;
+            docks -= 1;
+            if (host === 'header') {
+              headerDocks -= 1;
+              if (headerDocks === 0) publish({ headerDocks });
+            }
+            if (!docks) syncActivity();
+          };
         },
         mountOverlay() {
           overlays += 1;
@@ -735,6 +752,8 @@ window.__ModuleLoader__.load({
     // alert tiers, while panel meters retain their continuous utilisation/health colours.
     const DOCK_CSS = `
 .dshr-dock{display:inline-flex;align-items:center;gap:4px;min-width:0;flex:none;font:inherit;font-size:11px;line-height:12px;color:var(--dsw-alias-label-secondary)}
+.dshr-floating{display:none;position:absolute;top:calc(var(--dsh-frame-chrome-top,0px) + 10px);right:84px;z-index:1;-webkit-app-region:no-drag}
+[data-rightbar-collapsed] .dshr-floating{display:inline-flex}
 .dshr-dock button{font:inherit;color:inherit;cursor:pointer;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);border-radius:8px;min-height:24px}
 .dshr-pill{display:grid;grid-template-columns:auto 6ch auto 6ch;align-items:baseline;column-gap:6px;row-gap:3px;padding:2px 10px;line-height:11px;white-space:nowrap;text-align:start}
 .dshr-pm-value{text-align:end}.dshr-pm-label:nth-child(4n+3){margin-inline-start:4px}
@@ -894,7 +913,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       // Pure test surface; does not create timers, import React, or touch the DOM.
-      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, ago, latency, meanLatencyTitle, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, CPU_SCALE_STEPS, cpuCeiling, sparkPath, health, createStore, createSnapshotProbe },
+      internals: { dictionaries, valid, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, ago, latency, meanLatencyTitle, interval, capacityInterval, sectionFailed, ratio, percent, requestCount, modelRowKey, bytes, memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, ALARM_LEVEL, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, formatCommand, cpuClock, rate, time, duration, capacityLabel, sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, CPU_SCALE_STEPS, cpuCeiling, sparkPath, health, floatingDockVisible, createStore, createSnapshotProbe },
       apply(ctx) {
         const React = require('react');
         const h = React.createElement;
@@ -1002,16 +1021,27 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dshr-sec-head' }, h('h2', null, title), aside && h('span', { className: 'dshr-sec-aside', title: asideTitle }, aside)),
             (stale || partial) && h('p', { className: 'dshr-flag', role: 'status' }, t(stale ? 'sectionFailed' : 'statusPartial')), children);
         }
-        function Dock() {
+        function Dock({ floating = false, usePanelInfo }) {
           useLocale();
           const state = useStore();
+          const panelId = usePanelInfo((info) => info.activePanelId);
+          // A first page paint must not show both copies: the header host publishes in its
+          // layout effect, so hold the frame fallback until this commit's layout phase ends.
+          const [ready, setReady] = React.useState(!floating);
+          React.useLayoutEffect(() => { if (!ready) setReady(true); }, [ready]);
+          const visible = !floating || (ready && floatingDockVisible(panelId, state.headerDocks));
           const dockRef = React.useRef(null);
-          React.useEffect(() => {
+          // Publish the header host before paint so the frame-level copy never flashes
+          // beside it when a Session header arrives with the first message.
+          React.useLayoutEffect(() => {
+            if (!visible) return undefined;
             const element = dockRef.current;
+            if (!element) return undefined;
             dockElements.add(element);
-            const release = store.mountDock();
+            const release = store.mountDock(floating ? 'floating' : 'header');
             return () => { dockElements.delete(element); release(); };
-          }, []);
+          }, [visible, floating]);
+          if (!visible) return null;
           const data = state.data;
           const status = health(state);
           const fresh = (section) => sectionFresh(state, section);
@@ -1039,7 +1069,7 @@ window.__ModuleLoader__.load({
           const tooltip = state.dialogError ? t('errorDialog')
             : [t('open'), t(status), `${t('memory')} ${memoryAmount(resourceData?.memory, t)}`, recentTip, resourceNote(data, t)].filter(Boolean).join(' · ');
           return h(React.Fragment, null, h('style', null, DOCK_CSS),
-            h('div', { ref: dockRef, className: 'dshr-dock', 'data-health': status },
+            h('div', { ref: dockRef, className: floating ? 'dshr-dock dshr-floating' : 'dshr-dock', 'data-health': status },
               h('button', { type: 'button', className: 'dshr-pill', title: tooltip, 'data-pulse': pulse,
                 'aria-haspopup': 'dialog', 'aria-expanded': state.open,
                 onClick: (event) => { opener = event.currentTarget; store.setOpen(true); },
@@ -1054,6 +1084,11 @@ window.__ModuleLoader__.load({
               // A healthy box needs no indicator; any other state adds one dot at the edge.
               status !== 'live' && h('span', { className: 'dshr-dot', 'data-health': status, role: 'img', 'aria-label': t(status) })),
               (state.error || state.dialogError) && h('button', { type: 'button', className: 'dshr-retry', onClick: () => store.retry(), title: errorText(state.error, t) || t('errorDialog') }, t('retry'))));
+        }
+        // The same box, hosted by the frame while no Session header exists. It yields to
+        // the header instance above as soon as that one mounts (first prompt of a session).
+        function FloatingDock(props) {
+          return h(Dock, { floating: true, usePanelInfo: props.usePanelInfo });
         }
         // One average-usage curve like Disk/Network; per-core rows are deliberately not listed.
         function Cpu({ state }) {
@@ -1406,6 +1441,10 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
           name: 'conversation.session.header.utilities', id: 'resource-monitor-strip', order: -10,
         }, Dock));
+        // Frame-level fallback for a blank New Session, before any Session header exists.
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'resource-monitor-floating-strip', order: 19,
+        }, FloatingDock));
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay', id: 'resource-monitor-panel', order: 20,
         }, Overlay));

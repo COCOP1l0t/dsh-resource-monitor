@@ -16,7 +16,7 @@ new vm.Script(source, { filename: 'client.js' }).runInContext(context, { timeout
 const plugin = definition.factory(() => { throw new Error('Pure logic must not import React'); });
 const { dictionaries, createStore, createSnapshotProbe, health, ratio, percent, bytes, rate, capacityLabel,
   sortedProcesses, processView, createCopyFeedback, sectionFresh, capacityView, capacityProblem, appendSample, appendCpuSample, visibleSamples, CPU_HISTORY_MS, CPU_SCALE_STEPS, cpuCeiling, sparkPath, interval, capacityInterval,
-  resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, llmHealthOf, minuteHealth } = plugin.internals;
+  resourceCapability, resourcesAvailable, resourceNote, collectionErrors, selectionCaption, llmHealthOf, minuteHealth, floatingDockVisible } = plugin.internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const plain = (value) => JSON.parse(JSON.stringify(value));
 const settle = async () => { for (let i = 0; i < 10; i += 1) await Promise.resolve(); };
@@ -156,8 +156,15 @@ test('lazy self-contained module, matching slot seats, no private modules or glo
   assert.match(source, /name: 'conversation\.session\.header\.utilities', id: 'resource-monitor-strip', order: -10/);
   assert.doesNotMatch(source, /ctx\.slots\.inject\('conversation\.(?:composer|input)\.dock'/);
   assert.match(source, /ctx\.slots\.inject\('shell\.overlay'/);
+  assert.match(source, /name: 'shell\.overlay', id: 'resource-monitor-floating-strip', order: 19/);
+  assert.match(source, /function FloatingDock\(props\)/);
+  assert.match(source, /store\.mountDock\(floating \? 'floating' : 'header'\)/);
+  assert.match(source, /usePanelInfo\(\(info\) => info\.activePanelId\)/);
+  assert.match(source, /floatingDockVisible\(panelId, state\.headerDocks\)/);
+  assert.match(source, /const \[ready, setReady\] = React\.useState\(!floating\)/);
+  assert.doesNotMatch(source, /document\.querySelector|document\.getElementById|document\.body/);
   assert.doesNotMatch(source, /sidebar|shell\.navigation/);
-  const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
+  const dock = source.slice(source.indexOf('function Dock('), source.indexOf('function Cpu('));
   assert.doesNotMatch(dock, /network|receive|transmit/);
   assert.match(source, /React\.useSyncExternalStore\(store\.subscribe, store\.getSnapshot/);
   assert.match(source, /React\.useSyncExternalStore\(localeSubscribe, localeSnapshot/);
@@ -328,6 +335,32 @@ test('all dock instances share one mount-aware, same-origin fetch and teardown',
   assert.equal(h.timers.size, 0);
   assert.equal(h.visibilityListeners.size, 0);
   assert.equal(h.maximum, 1);
+  h.store.dispose();
+});
+
+test('the frame fallback yields to the header on the Conversation panel only', () => {
+  assert.equal(floatingDockVisible(null, 0), true);
+  assert.equal(floatingDockVisible(null, 1), false);
+  assert.equal(floatingDockVisible('settings', 0), false);
+  assert.equal(floatingDockVisible('settings', 1), false);
+});
+
+test('header and frame dock hosts share polling but only the header suppresses the fallback', async () => {
+  const h = harness();
+  assert.equal(h.store.getSnapshot().headerDocks, 0);
+  const stopHeader = h.store.mountDock();
+  assert.equal(h.store.getSnapshot().headerDocks, 1);
+  const stopFloating = h.store.mountDock('floating');
+  assert.equal(h.store.getSnapshot().headerDocks, 1, 'the fallback never claims the header seat');
+  assert.equal(h.requests.length, 1);
+  stopHeader();
+  assert.equal(h.store.getSnapshot().headerDocks, 0);
+  assert.equal(h.requests[0].options.signal.aborted, false, 'the remaining host keeps polling');
+  stopFloating();
+  assert.equal(h.requests[0].options.signal.aborted, true);
+  await settle();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.visibilityListeners.size, 0);
   h.store.dispose();
 });
 
@@ -701,7 +734,7 @@ test('unsupported or unavailable resources remain unknown while valid model heal
     h.store.dispose();
     await settle();
   }
-  const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
+  const dock = source.slice(source.indexOf('function Dock('), source.indexOf('function Cpu('));
   assert.match(dock, /const resourceData = resourcesAvailable\(data\) \? data : null/);
   assert.match(dock, /const cpuValue = resourceData\?\.cpu\?\.percent/);
   assert.match(dock, /const memoryValue = ratio\(resourceData\?\.memory\?\.usedBytes, resourceData\?\.memory\?\.totalBytes\)/);

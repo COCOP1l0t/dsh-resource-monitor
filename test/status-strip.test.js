@@ -10,7 +10,7 @@ new vm.Script(source).runInContext(context, { timeout: 1000 });
 const { memorySummary, memoryAmount, usageTone, loadColor, loadLevel, healthLevel, alertSettings, LOAD_TIERS, RPM_TIERS, HEALTH_TIERS, ALARM_LEVEL, formatCommand, cpuClock, healthTone, healthColor, llmHealthOf, recentOf, minuteHealth, outcomeTotals, requestCount, modelRowKey, ago, latency, meanLatencyTitle, dictionaries } = definition.factory(() => { throw new Error('No React or DOM in pure tests'); }).internals;
 const t = (key, params = {}) => dictionaries.en[key].replace(/\{(\w+)\}/g, (_, name) => String(params[name]));
 const dockCss = source.match(/const DOCK_CSS = `([\s\S]*?)`;/)[1];
-const dock = source.slice(source.indexOf('function Dock()'), source.indexOf('function Cpu('));
+const dock = source.slice(source.indexOf('function Dock('), source.indexOf('function Cpu('));
 
 test('memory summary always keeps used, total and percentage with a common unit', () => {
   const GiB = 1024 ** 3;
@@ -66,7 +66,12 @@ test('header box shows CPU and memory, then model RPM and health, as a two-by-tw
   // A live box shows no status dot; only abnormal states add one.
   assert.match(dock, /status !== 'live' && h\('span', \{ className: 'dshr-dot'/);
   assert.match(dockCss, /min-height:24px/);
-  assert.doesNotMatch(dockCss, /position:fixed|position:absolute|dshr-pm-total/);
+  assert.doesNotMatch(dockCss, /\.dshr-dock\{[^}]*position:(?:fixed|absolute)/);
+  assert.doesNotMatch(dockCss, /dshr-pm-total/);
+  // The header copy stays in flow; only the blank-Session frame fallback is positioned.
+  assert.match(dockCss, /\.dshr-floating\{display:none;position:absolute;top:calc\(var\(--dsh-frame-chrome-top,0px\) \+ 10px\);right:84px;z-index:1;-webkit-app-region:no-drag\}/);
+  // The frame copy must not cover an expanded right panel, and the drag row must not eat clicks.
+  assert.match(dockCss, /\[data-rightbar-collapsed\] \.dshr-floating\{display:inline-flex\}/);
 });
 
 test('minute health stays unavailable on older Hosts instead of reusing count health', () => {
